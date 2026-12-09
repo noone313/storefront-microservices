@@ -10,7 +10,7 @@
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate dev",
     "keys:generate": "node scripts/generate-key.js",
-    "test": "node --env-file=.env.test --import tsx --import ./src/test/setup.ts --test \"src/**/*.test.ts\"",
+    "test": "node --env-file=.env.test --import tsx --import ./src/test/setup.ts --test --test-concurrency=1 \"src/**/*.test.ts\"",
     "test:db:migrate": "node --env-file=.env.test node_modules/prisma/build/index.js migrate deploy"
   },
   "keywords": [],

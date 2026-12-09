@@ -97,7 +97,7 @@ describe("auth-service", () => {
       const res = await request(app).post("/auth/login").send(credentials);
       assert.equal(res.status, 200);
 
-      const payload = verifyAccessToken(res.body.token);
+      const payload = verifyAccessToken(res.body.accessToken);
       assert.equal(payload.sub, res.body.user.id);
       assert.equal(payload.role, "USER");
       assert.equal(payload.exp! - payload.iat!, config.JWT_EXPIRES_IN_SECONDS);

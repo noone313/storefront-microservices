@@ -2,6 +2,8 @@ import bcrypt from "bcryptjs";
 import { prisma } from "../db";
 import { signAccessToken } from "../tokens";
 import { AppError } from "../errors";
+import { issueRefreshToken } from "./refresh-token.service";
+import { config } from "../config";
 
 const BCRYPT_COST = 12;
 // hash وهمي حتى يتساوى زمن الرد سواء الإيميل موجود أو لا
@@ -32,7 +34,14 @@ export async function login(email: string, password: string) {
     throw new AppError(401, "Invalid email or password");
   }
 
-  const token = signAccessToken(user);
+  const accessToken = signAccessToken(user);
+  const refreshToken = await issueRefreshToken(user.id);
 
-  return { token, user: toPublicUser(user) };
+  return {
+    accessToken,
+    refreshToken,
+    tokenType: "Bearer" as const,
+    expiresIn: config.JWT_EXPIRES_IN_SECONDS,
+    user: toPublicUser(user),
+  };
 }
