@@ -1,7 +1,6 @@
 import bcrypt from "bcryptjs";
-import jwt from "jsonwebtoken";
 import { prisma } from "../db";
-import { config } from "../config";
+import { signAccessToken } from "../tokens";
 import { AppError } from "../errors";
 
 const BCRYPT_COST = 12;
@@ -33,11 +32,7 @@ export async function login(email: string, password: string) {
     throw new AppError(401, "Invalid email or password");
   }
 
-  const token = jwt.sign({ role: user.role }, config.JWT_SECRET, {
-    algorithm: "HS256",
-    subject: user.id,
-    expiresIn: config.JWT_EXPIRES_IN_SECONDS,
-  });
+  const token = signAccessToken(user);
 
   return { token, user: toPublicUser(user) };
 }

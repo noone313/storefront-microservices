@@ -1,8 +1,8 @@
 import { after, before, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import request from "supertest";
-import jwt from "jsonwebtoken";
 import { app } from "./app";
+import { verifyAccessToken } from "./tokens";
 import { config } from "./config";
 import { prisma } from "./db";
 
@@ -97,7 +97,7 @@ describe("auth-service", () => {
       const res = await request(app).post("/auth/login").send(credentials);
       assert.equal(res.status, 200);
 
-      const payload = jwt.verify(res.body.token, config.JWT_SECRET) as jwt.JwtPayload;
+      const payload = verifyAccessToken(res.body.token);
       assert.equal(payload.sub, res.body.user.id);
       assert.equal(payload.role, "USER");
       assert.equal(payload.exp! - payload.iat!, config.JWT_EXPIRES_IN_SECONDS);

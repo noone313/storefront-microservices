@@ -9,7 +9,7 @@ import { authRouter } from "./routes/auth.routes";
 import { authLimiter } from "./middlewares/rate-limit";
 import { errorHandler, notFound } from "./middlewares/error-handler";
 import { config } from "./config";
-
+import { publicJwk } from "./keys";
 // ---- Logger مخصص للتطبيق (على contrary لـ req.log الذي يضيفه pino-http لكل طلب) ----
 export const logger = pino({ level: config.LOG_LEVEL });
 
@@ -111,6 +111,11 @@ app.get("/ready", async (_req: Request, res: Response) => {
 // ============================================================
 // 5. المسارات (Routes)
 // ============================================================
+// المفتاح العام: الخدمات الثانية تتحقق منه بدون ما تعرف أي سر
+app.get("/.well-known/jwks.json", (_req, res) => {
+  res.set("Cache-Control", "public, max-age=300");
+  res.json({ keys: [publicJwk] });
+});
 app.use("/auth", authLimiter, authRouter);
 
 // ============================================================
