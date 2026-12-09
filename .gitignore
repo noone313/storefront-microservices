@@ -1,0 +1,10 @@
+node_modules
+dist
+coverage
+services/*/src/generated
+
+# متغيرات البيئة: نرفع النماذج فقط
+.env
+.env.*
+!.env.example
+!.env.test.example
