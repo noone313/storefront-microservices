@@ -57,9 +57,20 @@
 
 ## التشغيل محليًا
 
+### الخيار الأول: كل شيء عبر دوكر
+يتطلب وجود ملف `services/auth-service/.env` يحتوي مفتاح JWT (انظر الخيار الثاني لإنشائه).
+
+```bash
+docker compose up -d --build
+```
+
+الأمر يبني خدمة المصادقة، يطبّق ترحيلات قاعدة البيانات تلقائيًا، ثم يشغّلها على `http://localhost:3001`.
+
+### الخيار الثاني: تطوير مباشر بدون حاوية للخدمة
+
 ```bash
 # 1) البنية التحتية
-docker compose up -d
+docker compose up -d postgres rabbitmq
 
 # 2) خدمة المصادقة
 cd services/auth-service

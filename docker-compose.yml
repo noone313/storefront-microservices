@@ -31,5 +31,39 @@ services:
       timeout: 5s
       retries: 5
 
+  # خطوة مؤقتة تطبّق ترحيلات قاعدة البيانات قبل إقلاع الخدمة
+  auth-migrate:
+    build:
+      context: ./services/auth-service
+      target: build
+    image: auth-service:build
+    container_name: ecommerce-auth-migrate
+    env_file:
+      - ./services/auth-service/.env
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/auth_db?schema=public
+    command: ["npx", "prisma", "migrate", "deploy"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  auth-service:
+    build:
+      context: ./services/auth-service
+    image: auth-service:local
+    container_name: ecommerce-auth
+    env_file:
+      - ./services/auth-service/.env
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/auth_db?schema=public
+    ports:
+      - "3001:3001"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      auth-migrate:
+        condition: service_completed_successfully
+
 volumes:
   postgres_data:
