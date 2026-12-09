@@ -9,7 +9,7 @@
 | الخدمة | المسؤولية | الحالة |
 | --- | --- | --- |
 | `auth-service` | المستخدمون والمصادقة وإصدار/تدوير التوكنات | ✅ جاهزة |
-| `product-service` | الكتالوج والمنتجات | قريبًا |
+| `product-service` | كتالوج المنتجات: عرض المنتجات وإضافة منتج (للمدير) | ✅ جاهزة |
 | `order-service` | السلات والطلبات | قريبًا |
 | `payment-service` | الدفع | قريبًا |
 
@@ -20,16 +20,24 @@
 ├── docker-compose.yml        # PostgreSQL 16 (5433) + RabbitMQ (5672 / 15672)
 ├── infra/postgres/init/      # إنشاء قواعد الخدمات
 └── services/
-    └── auth-service/         # Express 5 + Prisma 7
+    ├── auth-service/         # Express 5 + Prisma 7
+    │   ├── prisma/           # Schema + Migrations
+    │   ├── src/
+    │   │   ├── routes/       # /auth/*
+    │   │   ├── services/     # منطق الأعمال
+    │   │   ├── middlewares/  # authenticate, requireRole, rate limit
+    │   │   ├── schemas/      # تحقق Zod
+    │   │   ├── keys.ts       # تحميل مفتاح RSA والتحقق منه
+    │   │   └── tokens.ts     # توقيع والتحقق من JWT
+    │   └── src/test/         # تهيئة الاختبارات
+    └── product-service/      # Express 5 + Prisma 7
         ├── prisma/           # Schema + Migrations
-        ├── src/
-        │   ├── routes/       # /auth/*
-        │   ├── services/     # منطق الأعمال
-        │   ├── middlewares/  # authenticate, requireRole, rate limit
-        │   ├── schemas/      # تحقق Zod
-        │   ├── keys.ts       # تحميل مفتاح RSA والتحقق منه
-        │   └── tokens.ts     # توقيع والتحقق من JWT
-        └── src/test/         # تهيئة الاختبارات
+        └── src/
+            ├── routes/       # /products/*
+            ├── services/     # منطق الأعمال
+            ├── middlewares/  # authenticate عبر JWKS, requireRole
+            ├── schemas/      # تحقق Zod
+            └── test/         # تهيئة الاختبارات
 ```
 
 ## التقنيات
@@ -55,16 +63,27 @@
 | `GET` | `/.well-known/jwks.json` | عام |
 | `GET` | `/health`, `/ready` | عام |
 
+## نقاط `product-service`
+
+| Method | Path | الحماية |
+| --- | --- | --- |
+| `GET` | `/products` | عام (المنتجات الفعّالة فقط) |
+| `GET` | `/products/:id` | عام |
+| `POST` | `/products` | Bearer Token + دور `ADMIN` |
+| `GET` | `/health`, `/ready` | عام |
+
+> خدمة المنتجات تتحقق من التوكنات عبر المفتاح العام الذي تنشره خدمة المصادقة في JWKS، ولا تعرف أي سر توقيع.
+
 ## التشغيل محليًا
 
 ### الخيار الأول: كل شيء عبر دوكر
-يتطلب وجود ملف `services/auth-service/.env` يحتوي مفتاح JWT (انظر الخيار الثاني لإنشائه).
+يتطلب وجود ملفي البيئة `services/auth-service/.env` و`services/product-service/.env` (انظر الخيار الثاني لإنشاء الأول، ويُنسخ الثاني من `.env.example` مع تعديل عنوان قاعدة البيانات إذا لزم).
 
 ```bash
 docker compose up -d --build
 ```
 
-الأمر يبني خدمة المصادقة، يطبّق ترحيلات قاعدة البيانات تلقائيًا، ثم يشغّلها على `http://localhost:3001`.
+الأمر يبني الخدمتين، يطبّق ترحيلات قواعد البيانات تلقائيًا، ثم يشغّلهما: خدمة المصادقة على `http://localhost:3001` وخدمة المنتجات على `http://localhost:3002`.
 
 ### الخيار الثاني: تطوير مباشر بدون حاوية للخدمة
 

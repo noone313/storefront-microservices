@@ -65,5 +65,41 @@ services:
       auth-migrate:
         condition: service_completed_successfully
 
+  product-migrate:
+    build:
+      context: ./services/product-service
+      target: build
+    image: product-service:build
+    container_name: ecommerce-product-migrate
+    env_file:
+      - ./services/product-service/.env
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/product_db?schema=public
+    command: ["npx", "prisma", "migrate", "deploy"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  product-service:
+    build:
+      context: ./services/product-service
+    image: product-service:local
+    container_name: ecommerce-product
+    env_file:
+      - ./services/product-service/.env
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/product_db?schema=public
+      AUTH_JWKS_URL: http://auth-service:3001/.well-known/jwks.json
+    ports:
+      - "3002:3002"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      product-migrate:
+        condition: service_completed_successfully
+      auth-service:
+        condition: service_healthy
+
 volumes:
   postgres_data:
