@@ -1,0 +1,46 @@
+import { config } from "../config";
+import { prisma } from "../db";
+import { AppError } from "../errors";
+
+type ItemInput = { productId: string; quantity: number };
+
+async function fetchProductPrice(productId: string) {
+  const res = await fetch(`${config.PRODUCT_SERVICE_URL}/products/${productId}`);
+  if (res.status === 404) throw new AppError(400, "Invalid product in order");
+  if (!res.ok) throw new AppError(502, "Product service unavailable");
+  const body = (await res.json()) as { product: { id: string; priceCents: number } };
+  return body.product;
+}
+
+export async function createOrder(userId: string, items: ItemInput[]) {
+  const aggregated = new Map<string, number>();
+  for (const item of items) {
+    aggregated.set(item.productId, (aggregated.get(item.productId) ?? 0) + item.quantity);
+  }
+  if ([...aggregated.values()].some((quantity) => quantity > 100)) {
+    throw new AppError(400, "Quantity too large");
+  }
+
+  const lines = await Promise.all(
+    [...aggregated.entries()].map(async ([productId, quantity]) => {
+      const product = await fetchProductPrice(productId);
+      return { productId, quantity, unitPriceCents: product.priceCents };
+    }),
+  );
+
+  const totalCents = lines.reduce((sum, line) => sum + line.unitPriceCents * line.quantity, 0);
+
+  return prisma.order.create({
+    data: { userId, totalCents, items: { create: lines } },
+    include: { items: true },
+  });
+}
+
+export async function getOrder(id: string, user: { id: string; role: string }) {
+  const order = await prisma.order.findUnique({ where: { id }, include: { items: true } });
+  if (!order) throw new AppError(404, "Order not found");
+  if (order.userId !== user.id && user.role !== "ADMIN") {
+    throw new AppError(403, "Forbidden");
+  }
+  return order;
+}

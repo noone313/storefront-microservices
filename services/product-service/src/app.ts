@@ -2,14 +2,12 @@ import { randomUUID } from "node:crypto";
 import express, { Application, Request, Response } from "express";
 import helmet from "helmet";
 import cors from "cors";
-import pino from "pino";
 import pinoHttp from "pino-http";
 import { prisma } from "./db";
 import { productRouter } from "./routes/product.routes";
 import { errorHandler, notFound } from "./middlewares/error-handler";
 import { config } from "./config";
-
-export const logger = pino({ level: config.LOG_LEVEL });
+import { logger } from "./logger";
 
 function generateRequestId(req: Request): string {
   const incoming = req.headers["x-request-id"];

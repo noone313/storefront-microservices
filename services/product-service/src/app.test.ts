@@ -5,6 +5,7 @@ import { SignJWT, importPKCS8 } from "jose";
 import { app } from "./app";
 import { config } from "./config";
 import { prisma } from "./db";
+import { applyOrderCreated } from "./services/product.service";
 
 const userId = "11111111-1111-1111-1111-111111111111";
 let privateKeyPromise: ReturnType<typeof importPKCS8> | undefined;
@@ -146,6 +147,83 @@ describe("product-service", () => {
       .send({ ...newProduct, name: "Hidden", active: false });
     const hiddenRes = await request(app).get(`/products/${hidden.body.product.id}`);
     assert.equal(hiddenRes.status, 404);
+  });
+
+  it("PATCH /products/:id rejects missing or non-admin tokens", async () => {
+    const token = await signToken("USER");
+    const res = await request(app)
+      .patch("/products/22222222-2222-2222-2222-222222222222")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ stock: 1 });
+    assert.equal(res.status, 403);
+
+    const anonymous = await request(app)
+      .patch("/products/22222222-2222-2222-2222-222222222222")
+      .send({ stock: 1 });
+    assert.equal(anonymous.status, 401);
+  });
+
+  it("PATCH /products/:id updates fields and toggles activation", async () => {
+    const token = await signToken("ADMIN");
+    const created = await request(app)
+      .post("/products")
+      .set("Authorization", `Bearer ${token}`)
+      .send(newProduct);
+    const id = created.body.product.id;
+
+    const updated = await request(app)
+      .patch(`/products/${id}`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({ name: "New Lamp", priceCents: 30000, active: false });
+    assert.equal(updated.status, 200);
+    assert.equal(updated.body.product.name, "New Lamp");
+    assert.equal(updated.body.product.priceCents, 30000);
+    assert.equal(updated.body.product.active, false);
+
+    assert.equal((await request(app).get(`/products/${id}`)).status, 404);
+    const list = await request(app).get("/products");
+    assert.equal(list.body.products.length, 0);
+
+    const reactivated = await request(app)
+      .patch(`/products/${id}`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({ active: true });
+    assert.equal(reactivated.body.product.active, true);
+    assert.equal((await request(app).get(`/products/${id}`)).status, 200);
+  });
+
+  it("PATCH /products/:id rejects empty body and unknown ids", async () => {
+    const token = await signToken("ADMIN");
+    const empty = await request(app)
+      .patch("/products/22222222-2222-2222-2222-222222222222")
+      .set("Authorization", `Bearer ${token}`)
+      .send({});
+    assert.equal(empty.status, 400);
+
+    const unknown = await request(app)
+      .patch("/products/22222222-2222-2222-2222-222222222222")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ stock: 3 });
+    assert.equal(unknown.status, 404);
+  });
+
+  it("applyOrderCreated decrements stock and skips insufficient stock", async () => {
+    const product = await prisma.product.create({
+      data: { name: "Stocked", priceCents: 1000, stock: 5 },
+    });
+
+    const skipped = await applyOrderCreated([{ productId: product.id, quantity: 2 }]);
+    assert.deepEqual(skipped, []);
+    const afterFirst = await prisma.product.findUniqueOrThrow({ where: { id: product.id } });
+    assert.equal(afterFirst.stock, 3);
+
+    const insufficient = await applyOrderCreated([
+      { productId: product.id, quantity: 2 },
+      { productId: product.id, quantity: 99 },
+    ]);
+    const afterSecond = await prisma.product.findUniqueOrThrow({ where: { id: product.id } });
+    assert.equal(afterSecond.stock, 1);
+    assert.deepEqual(insufficient, [product.id]);
   });
 
   it("rejects a garbage token", async () => {

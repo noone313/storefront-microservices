@@ -91,14 +91,59 @@ services:
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/product_db?schema=public
       AUTH_JWKS_URL: http://auth-service:3001/.well-known/jwks.json
+      RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672
     ports:
       - "3002:3002"
     depends_on:
       postgres:
         condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
       product-migrate:
         condition: service_completed_successfully
       auth-service:
+        condition: service_healthy
+
+  order-migrate:
+    build:
+      context: ./services/order-service
+      target: build
+    image: order-service:build
+    container_name: ecommerce-order-migrate
+    env_file:
+      - ./services/order-service/.env
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/order_db?schema=public
+    command: ["npx", "prisma", "migrate", "deploy"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  order-service:
+    build:
+      context: ./services/order-service
+    image: order-service:local
+    container_name: ecommerce-order
+    env_file:
+      - ./services/order-service/.env
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/order_db?schema=public
+      AUTH_JWKS_URL: http://auth-service:3001/.well-known/jwks.json
+      PRODUCT_SERVICE_URL: http://product-service:3002
+      RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672
+    ports:
+      - "3003:3003"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      order-migrate:
+        condition: service_completed_successfully
+      auth-service:
+        condition: service_healthy
+      product-service:
         condition: service_healthy
 
 volumes:

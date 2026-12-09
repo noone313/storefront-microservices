@@ -1,0 +1,147 @@
+import { after, before, beforeEach, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import request from "supertest";
+import { SignJWT, importPKCS8 } from "jose";
+import { app } from "./app";
+import { config } from "./config";
+import { prisma } from "./db";
+
+// يجب أن يطابق المعرّف في src/test/setup.ts (خدمة المنتجات الوهمية)
+const PRODUCT_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const USER_ID = "11111111-1111-1111-1111-111111111111";
+const OTHER_USER_ID = "22222222-2222-2222-2222-222222222222";
+
+let privateKeyPromise: ReturnType<typeof importPKCS8> | undefined;
+
+function privateKey() {
+  privateKeyPromise ??= importPKCS8(
+    Buffer.from(process.env.JWT_PRIVATE_KEY_BASE64!, "base64").toString("utf8"),
+    "RS256",
+  );
+  return privateKeyPromise;
+}
+
+async function signToken(role: string, sub = USER_ID) {
+  return new SignJWT({ role })
+    .setProtectedHeader({ alg: "RS256", kid: "test-key" })
+    .setIssuer(config.JWT_ISSUER)
+    .setAudience(config.JWT_AUDIENCE)
+    .setSubject(sub)
+    .setIssuedAt()
+    .setExpirationTime("5m")
+    .sign(await privateKey());
+}
+
+async function createOrderWith(token: string, items: { productId: string; quantity: number }[]) {
+  return request(app).post("/orders").set("Authorization", `Bearer ${token}`).send({ items });
+}
+
+describe("order-service", () => {
+  before(() => {
+    assert.ok(
+      config.DATABASE_URL.includes("_test"),
+      "Refusing to run tests against a non-test database",
+    );
+  });
+
+  beforeEach(async () => {
+    await prisma.orderItem.deleteMany();
+    await prisma.order.deleteMany();
+  });
+
+  after(async () => {
+    await prisma.$disconnect();
+  });
+
+  it("GET /health returns ok", async () => {
+    const res = await request(app).get("/health");
+    assert.equal(res.status, 200);
+    assert.equal(res.body.service, "order-service");
+  });
+
+  it("POST /orders requires a token", async () => {
+    const res = await request(app)
+      .post("/orders")
+      .send({ items: [{ productId: PRODUCT_ID, quantity: 1 }] });
+    assert.equal(res.status, 401);
+  });
+
+  it("POST /orders creates an order with prices from the product service", async () => {
+    const token = await signToken("USER");
+    const res = await createOrderWith(token, [{ productId: PRODUCT_ID, quantity: 2 }]);
+    assert.equal(res.status, 201);
+    assert.equal(res.body.order.totalCents, 50000);
+    assert.equal(res.body.order.status, "PENDING");
+    assert.equal(res.body.order.items.length, 1);
+    assert.equal(res.body.order.items[0].quantity, 2);
+    assert.equal(res.body.order.items[0].unitPriceCents, 25000);
+  });
+
+  it("POST /orders aggregates duplicate lines", async () => {
+    const token = await signToken("USER");
+    const res = await createOrderWith(token, [
+      { productId: PRODUCT_ID, quantity: 2 },
+      { productId: PRODUCT_ID, quantity: 3 },
+    ]);
+    assert.equal(res.status, 201);
+    assert.equal(res.body.order.items.length, 1);
+    assert.equal(res.body.order.items[0].quantity, 5);
+    assert.equal(res.body.order.totalCents, 125000);
+  });
+
+  it("POST /orders rejects an unknown product with 400", async () => {
+    const token = await signToken("USER");
+    const res = await createOrderWith(token, [
+      { productId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", quantity: 1 },
+    ]);
+    assert.equal(res.status, 400);
+    assert.equal(res.body.error.message, "Invalid product in order");
+  });
+
+  it("POST /orders validates the body", async () => {
+    const token = await signToken("USER");
+    const empty = await createOrderWith(token, []);
+    assert.equal(empty.status, 400);
+
+    const zero = await createOrderWith(token, [{ productId: PRODUCT_ID, quantity: 0 }]);
+    assert.equal(zero.status, 400);
+  });
+
+  it("GET /orders/:id returns the owner's order, 403 for others, 200 for ADMIN", async () => {
+    const token = await signToken("USER");
+    const created = await createOrderWith(token, [{ productId: PRODUCT_ID, quantity: 1 }]);
+    const id = created.body.order.id;
+
+    const own = await request(app).get(`/orders/${id}`).set("Authorization", `Bearer ${token}`);
+    assert.equal(own.status, 200);
+    assert.equal(own.body.order.id, id);
+
+    const otherToken = await signToken("USER", OTHER_USER_ID);
+    const other = await request(app)
+      .get(`/orders/${id}`)
+      .set("Authorization", `Bearer ${otherToken}`);
+    assert.equal(other.status, 403);
+
+    const adminToken = await signToken("ADMIN", OTHER_USER_ID);
+    const admin = await request(app)
+      .get(`/orders/${id}`)
+      .set("Authorization", `Bearer ${adminToken}`);
+    assert.equal(admin.status, 200);
+  });
+
+  it("GET /orders/:id returns 404 for unknown ids", async () => {
+    const token = await signToken("USER");
+    const res = await request(app)
+      .get("/orders/33333333-3333-3333-3333-333333333333")
+      .set("Authorization", `Bearer ${token}`);
+    assert.equal(res.status, 404);
+  });
+
+  it("rejects a garbage token", async () => {
+    const res = await request(app)
+      .post("/orders")
+      .set("Authorization", "Bearer not.a.jwt")
+      .send({ items: [{ productId: PRODUCT_ID, quantity: 1 }] });
+    assert.equal(res.status, 401);
+  });
+});

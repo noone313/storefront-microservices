@@ -9,7 +9,8 @@
 | الخدمة | المسؤولية | الحالة |
 | --- | --- | --- |
 | `auth-service` | المستخدمون والمصادقة وإصدار/تدوير التوكنات | ✅ جاهزة |
-| `product-service` | كتالوج المنتجات: عرض المنتجات وإضافة منتج (للمدير) | ✅ جاهزة |
+| `product-service` | كتالوج المنتجات: عرض وإضافة وتعديل المنتجات (الإضافة والتعديل للمدير) | ✅ جاهزة |
+| `order-service` | إنشاء الطلبات وعرضها، ونشر حدث الطلب عبر RabbitMQ | ✅ جاهزة |
 | `order-service` | السلات والطلبات | قريبًا |
 | `payment-service` | الدفع | قريبًا |
 
@@ -30,12 +31,22 @@
     │   │   ├── keys.ts       # تحميل مفتاح RSA والتحقق منه
     │   │   └── tokens.ts     # توقيع والتحقق من JWT
     │   └── src/test/         # تهيئة الاختبارات
-    └── product-service/      # Express 5 + Prisma 7
+    ├── product-service/      # Express 5 + Prisma 7
+    │   ├── prisma/           # Schema + Migrations
+    │   └── src/
+    │       ├── routes/       # /products/*
+    │       ├── services/     # منطق الأعمال
+    │       ├── consumers/    # استهلاك أحداث الطلبات
+    │       ├── middlewares/  # authenticate عبر JWKS, requireRole
+    │       ├── schemas/      # تحقق Zod
+    │       └── test/         # تهيئة الاختبارات
+    └── order-service/        # Express 5 + Prisma 7 + amqplib
         ├── prisma/           # Schema + Migrations
         └── src/
-            ├── routes/       # /products/*
+            ├── routes/       # /orders/*
             ├── services/     # منطق الأعمال
-            ├── middlewares/  # authenticate عبر JWKS, requireRole
+            ├── events/       # ناشر الأحداث إلى RabbitMQ
+            ├── middlewares/  # authenticate عبر JWKS
             ├── schemas/      # تحقق Zod
             └── test/         # تهيئة الاختبارات
 ```
@@ -70,20 +81,35 @@
 | `GET` | `/products` | عام (المنتجات الفعّالة فقط) |
 | `GET` | `/products/:id` | عام |
 | `POST` | `/products` | Bearer Token + دور `ADMIN` |
+| `PATCH` | `/products/:id` | Bearer Token + دور `ADMIN` (تعديل/تفعيل/إيقاف) |
 | `GET` | `/health`, `/ready` | عام |
 
 > خدمة المنتجات تتحقق من التوكنات عبر المفتاح العام الذي تنشره خدمة المصادقة في JWKS، ولا تعرف أي سر توقيع.
 
+## نقاط `order-service`
+
+| Method | Path | الحماية |
+| --- | --- | --- |
+| `POST` | `/orders` | Bearer Token (أي مستخدم) |
+| `GET` | `/orders/:id` | Bearer Token (صاحب الطلب أو `ADMIN`) |
+| `GET` | `/health`, `/ready` | عام |
+
+## الأحداث (RabbitMQ)
+
+- عند إنشاء طلب، تنشر خدمة الطلبات حدث `order.created` على exchange اسمه `ecommerce`.
+- خدمة المنتجات تستهلك الحدث من طابور `product-service.order-created` وتخصم المخزون ذريًا (لا تنزل القيمة تحت الصفر).
+- فشل نشر الحدث لا يُفشل الطلب حاليًا، بل يُسجَّل تحذير في السجلات (نقطة تحسين مستقبلية: نمط Outbox).
+
 ## التشغيل محليًا
 
 ### الخيار الأول: كل شيء عبر دوكر
-يتطلب وجود ملفي البيئة `services/auth-service/.env` و`services/product-service/.env` (انظر الخيار الثاني لإنشاء الأول، ويُنسخ الثاني من `.env.example` مع تعديل عنوان قاعدة البيانات إذا لزم).
+يتطلب وجود ملفات البيئة للخدمات الثلاث: `services/auth-service/.env` و`services/product-service/.env` و`services/order-service/.env` (انظر الخيار الثاني لإنشاء الأول، وتُنسخ الأخرى من `.env.example` مع تعديل قاعدة البيانات إذا لزم).
 
 ```bash
 docker compose up -d --build
 ```
 
-الأمر يبني الخدمتين، يطبّق ترحيلات قواعد البيانات تلقائيًا، ثم يشغّلهما: خدمة المصادقة على `http://localhost:3001` وخدمة المنتجات على `http://localhost:3002`.
+الأمر يبني الخدمات الثلاث، يطبّق ترحيلات قواعد البيانات تلقائيًا، ثم يشغّلها: المصادقة على `http://localhost:3001`، والمنتجات على `http://localhost:3002`، والطلبات على `http://localhost:3003`.
 
 ### الخيار الثاني: تطوير مباشر بدون حاوية للخدمة
 
