@@ -45,3 +45,10 @@ export async function login(email: string, password: string) {
     user: toPublicUser(user),
   };
 }
+
+export async function getProfile(userId: string) {
+  const user = await prisma.user.findUnique({ where: { id: userId } });
+  // توكن صالح لمستخدم انحذف: نعامله كتوكن غير صالح
+  if (!user) throw new AppError(401, "Invalid or expired token");
+  return toPublicUser(user);
+}

@@ -6,7 +6,6 @@ import pino from "pino";
 import pinoHttp from "pino-http";
 import { prisma } from "./db";
 import { authRouter } from "./routes/auth.routes";
-import { authLimiter } from "./middlewares/rate-limit";
 import { errorHandler, notFound } from "./middlewares/error-handler";
 import { config } from "./config";
 import { publicJwk } from "./keys";
@@ -116,7 +115,7 @@ app.get("/.well-known/jwks.json", (_req, res) => {
   res.set("Cache-Control", "public, max-age=300");
   res.json({ keys: [publicJwk] });
 });
-app.use("/auth", authLimiter, authRouter);
+app.use("/auth", authRouter);
 
 // ============================================================
 // 6. معالجة الأخطاء (Error Handling)
