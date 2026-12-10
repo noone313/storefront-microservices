@@ -66,6 +66,29 @@ export async function createOrder(userId: string, items: ItemInput[]) {
   });
 }
 
+export async function listOrders(
+  user: { id: string; role: string },
+  filters: { status?: "PENDING" | "PAID" | "CANCELLED"; limit: number; offset: number },
+) {
+  const where = {
+    ...(user.role === "ADMIN" ? {} : { userId: user.id }),
+    ...(filters.status ? { status: filters.status } : {}),
+  };
+
+  const [orders, total] = await prisma.$transaction([
+    prisma.order.findMany({
+      where,
+      orderBy: { createdAt: "desc" },
+      take: filters.limit,
+      skip: filters.offset,
+      include: { items: true },
+    }),
+    prisma.order.count({ where }),
+  ]);
+
+  return { orders, total };
+}
+
 export async function getOrder(id: string, user: { id: string; role: string }) {
   const order = await prisma.order.findUnique({ where: { id }, include: { items: true } });
   if (!order) throw new AppError(404, "Order not found");

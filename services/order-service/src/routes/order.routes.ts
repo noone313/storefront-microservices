@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { createOrderSchema } from "../schemas/order.schema";
+import { createOrderSchema, listOrdersQuerySchema } from "../schemas/order.schema";
 import * as orderService from "../services/order.service";
 import { authenticate } from "../middlewares/authenticate";
 import { flushOutbox } from "../events/publisher";
@@ -22,6 +22,15 @@ orderRouter.post("/", authenticate, async (req, res, next) => {
     const order = await orderService.createOrder(req.user!.id, items);
     triggerOutboxFlush();
     res.status(201).json({ order });
+  } catch (err) {
+    next(err);
+  }
+});
+
+orderRouter.get("/", authenticate, async (req, res, next) => {
+  try {
+    const query = listOrdersQuerySchema.parse(req.query);
+    res.json(await orderService.listOrders(req.user!, query));
   } catch (err) {
     next(err);
   }

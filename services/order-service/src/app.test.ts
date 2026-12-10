@@ -195,6 +195,52 @@ describe("order-service", () => {
     assert.equal(anonymous.status, 401);
   });
 
+  it("GET /orders lists own orders with pagination and status filter", async () => {
+    const token = await signToken("USER");
+    await createOrderWith(token, [{ productId: PRODUCT_ID, quantity: 1 }]);
+    await createOrderWith(token, [{ productId: PRODUCT_ID, quantity: 1 }]);
+    const paidOrder = await createOrderWith(token, [{ productId: PRODUCT_ID, quantity: 1 }]);
+    await request(app)
+      .post(`/orders/${paidOrder.body.order.id}/pay`)
+      .set("Authorization", `Bearer ${token}`);
+
+    const page = await request(app)
+      .get("/orders?limit=2")
+      .set("Authorization", `Bearer ${token}`);
+    assert.equal(page.status, 200);
+    assert.equal(page.body.orders.length, 2);
+    assert.equal(page.body.total, 3);
+
+    const secondPage = await request(app)
+      .get("/orders?limit=2&offset=2")
+      .set("Authorization", `Bearer ${token}`);
+    assert.equal(secondPage.body.orders.length, 1);
+
+    const paid = await request(app)
+      .get("/orders?status=PAID")
+      .set("Authorization", `Bearer ${token}`);
+    assert.equal(paid.body.orders.length, 1);
+    assert.equal(paid.body.orders[0].id, paidOrder.body.order.id);
+  });
+
+  it("GET /orders shows only own orders to users and all orders to ADMIN", async () => {
+    const userToken = await signToken("USER");
+    await createOrderWith(userToken, [{ productId: PRODUCT_ID, quantity: 1 }]);
+    const otherToken = await signToken("USER", OTHER_USER_ID);
+    await createOrderWith(otherToken, [{ productId: PRODUCT_ID, quantity: 1 }]);
+
+    const mine = await request(app)
+      .get("/orders")
+      .set("Authorization", `Bearer ${userToken}`);
+    assert.equal(mine.body.total, 1);
+
+    const adminToken = await signToken("ADMIN", OTHER_USER_ID);
+    const all = await request(app)
+      .get("/orders")
+      .set("Authorization", `Bearer ${adminToken}`);
+    assert.equal(all.body.total, 2);
+  });
+
   it("POST /orders/:id/cancel cancels a PENDING order, then blocks repeat and payment", async () => {
     const token = await signToken("USER");
     const created = await createOrderWith(token, [{ productId: PRODUCT_ID, quantity: 1 }]);

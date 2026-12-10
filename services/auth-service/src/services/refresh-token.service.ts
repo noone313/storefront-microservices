@@ -80,3 +80,15 @@ export async function logout(presented: string) {
   });
   if (record) await revokeFamily(record.familyId);
 }
+
+// حذف المنتهي، والملغى القديم فقط: التوكن الملغى حديثًا يبقى لكشف إعادة الاستخدام
+export async function cleanupRefreshTokens() {
+  const now = new Date();
+  const revokedCutoff = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+  const { count } = await prisma.refreshToken.deleteMany({
+    where: {
+      OR: [{ expiresAt: { lt: now } }, { revokedAt: { lt: revokedCutoff } }],
+    },
+  });
+  return count;
+}

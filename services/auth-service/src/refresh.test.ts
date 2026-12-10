@@ -1,10 +1,18 @@
 import { after, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import request from "supertest";
 import { app } from "./app";
 import { config } from "./config";
 import { prisma } from "./db";
 import { verifyAccessToken } from "./tokens";
+import {
+  cleanupRefreshTokens,
+  issueRefreshToken,
+  logout,
+} from "./services/refresh-token.service";
+
+const hashToken = (token: string) => createHash("sha256").update(token).digest("hex");
 
 const credentials = { email: "test@example.com", password: "Password123" };
 
@@ -113,5 +121,34 @@ describe("refresh tokens", () => {
     await login();
     await prisma.user.deleteMany();
     assert.equal(await prisma.refreshToken.count(), 0);
+  });
+
+  it("cleanup removes expired tokens and long-revoked ones only", async () => {
+    const user = await prisma.user.findUniqueOrThrow({ where: { email: credentials.email } });
+
+    const expired = await issueRefreshToken(user.id);
+    await prisma.refreshToken.updateMany({ data: { expiresAt: new Date(Date.now() - 1000) } });
+
+    const recentlyRevoked = await issueRefreshToken(user.id);
+    await logout(recentlyRevoked);
+
+    const stillValid = await issueRefreshToken(user.id);
+
+    assert.equal(await cleanupRefreshTokens(), 1);
+    const remaining = await prisma.refreshToken.findMany();
+    assert.equal(remaining.length, 2);
+    assert.deepEqual(
+      remaining.map((row) => row.tokenHash).sort(),
+      [recentlyRevoked, stillValid].map(hashToken).sort(),
+    );
+
+    await prisma.refreshToken.updateMany({
+      where: { tokenHash: hashToken(recentlyRevoked) },
+      data: { revokedAt: new Date(Date.now() - 8 * 24 * 60 * 60 * 1000) },
+    });
+    assert.equal(await cleanupRefreshTokens(), 1);
+    assert.equal(await prisma.refreshToken.count(), 1);
+    assert.ok(await prisma.refreshToken.findUnique({ where: { tokenHash: hashToken(stillValid) } }));
+    assert.ok(expired);
   });
 });

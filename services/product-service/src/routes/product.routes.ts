@@ -1,13 +1,18 @@
 import { Router } from "express";
-import { createProductSchema, updateProductSchema } from "../schemas/product.schema";
+import {
+  createProductSchema,
+  listProductsQuerySchema,
+  updateProductSchema,
+} from "../schemas/product.schema";
 import * as productService from "../services/product.service";
 import { authenticate, requireRole } from "../middlewares/authenticate";
 
 export const productRouter = Router();
 
-productRouter.get("/", async (_req, res, next) => {
+productRouter.get("/", async (req, res, next) => {
   try {
-    res.json({ products: await productService.listActive() });
+    const query = listProductsQuerySchema.parse(req.query);
+    res.json(await productService.listActive(query));
   } catch (err) {
     next(err);
   }

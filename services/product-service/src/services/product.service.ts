@@ -4,11 +4,23 @@ import { Prisma } from "../generated/prisma/client";
 
 type Db = Prisma.TransactionClient | typeof prisma;
 
-export function listActive() {
-  return prisma.product.findMany({
-    where: { active: true },
-    orderBy: { createdAt: "asc" },
-  });
+export async function listActive(filters: { limit?: number; offset?: number; q?: string } = {}) {
+  const where = {
+    active: true,
+    ...(filters.q ? { name: { contains: filters.q, mode: "insensitive" as const } } : {}),
+  };
+
+  const [products, total] = await prisma.$transaction([
+    prisma.product.findMany({
+      where,
+      orderBy: { createdAt: "asc" },
+      take: filters.limit ?? 20,
+      skip: filters.offset ?? 0,
+    }),
+    prisma.product.count({ where }),
+  ]);
+
+  return { products, total };
 }
 
 export async function getActiveById(id: string) {

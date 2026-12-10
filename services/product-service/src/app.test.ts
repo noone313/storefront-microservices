@@ -130,6 +130,30 @@ describe("product-service", () => {
     assert.equal(res.body.products[0].name, newProduct.name);
   });
 
+  it("GET /products supports pagination and name search", async () => {
+    const token = await signToken("ADMIN");
+    for (const name of ["Alpha Lamp", "Beta Lamp", "Gamma Switch"]) {
+      await request(app)
+        .post("/products")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ name, priceCents: 1000 });
+    }
+
+    const page = await request(app).get("/products?limit=2");
+    assert.equal(page.status, 200);
+    assert.equal(page.body.products.length, 2);
+    assert.equal(page.body.total, 3);
+
+    const secondPage = await request(app).get("/products?limit=2&offset=2");
+    assert.equal(secondPage.body.products.length, 1);
+
+    const search = await request(app).get("/products?q=lamp");
+    assert.equal(search.body.total, 2);
+
+    const noMatch = await request(app).get("/products?q=chair");
+    assert.equal(noMatch.body.total, 0);
+  });
+
   it("GET /products/:id returns a product and 404 for unknown or inactive", async () => {
     const token = await signToken("ADMIN");
     const created = await request(app)

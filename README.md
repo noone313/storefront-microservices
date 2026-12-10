@@ -96,6 +96,8 @@
 | --- | --- | --- |
 | `GET` | `/products` | عام (المنتجات الفعّالة فقط) |
 | `GET` | `/products/:id` | عام |
+
+قائمة المنتجات تدعم `?limit=20&offset=0&q=كلمة` للترقيم والبحث بالاسم، وترجع `products` مع `total`.
 | `POST` | `/products` | Bearer Token + دور `ADMIN` |
 | `PATCH` | `/products/:id` | Bearer Token + دور `ADMIN` (تعديل/تفعيل/إيقاف) |
 | `GET` | `/health`, `/ready` | عام |
@@ -107,12 +109,13 @@
 | Method | Path | الحماية |
 | --- | --- | --- |
 | `POST` | `/orders` | Bearer Token (أي مستخدم) |
+| `GET` | `/orders` | Bearer Token (طلباتك فقط، والمدير يرى الكل) |
 | `GET` | `/orders/:id` | Bearer Token (صاحب الطلب أو `ADMIN`) |
 | `POST` | `/orders/:id/pay` | Bearer Token (صاحب الطلب أو `ADMIN`) |
 | `POST` | `/orders/:id/cancel` | Bearer Token (صاحب الطلب أو `ADMIN`) |
 | `GET` | `/health`, `/ready` | عام |
 
-حالات الطلب: `PENDING` بانتظار الدفع، و`PAID` مدفوع، و`CANCELLED` ملغى. تأكيد الدفع هنا محاكاة بدون بوابة دفع حقيقية، والدفع أو الإلغاء مرة واحدة فقط من حالة `PENDING` وإلا يُرفض بخطأ 409.
+قائمة الطلبات تدعم `?limit=20&offset=0&status=PENDING`. حالات الطلب: `PENDING` بانتظار الدفع، و`PAID` مدفوع، و`CANCELLED` ملغى. تأكيد الدفع هنا محاكاة بدون بوابة دفع حقيقية، والدفع أو الإلغاء مرة واحدة فقط من حالة `PENDING` وإلا يُرفض بخطأ 409.
 
 ## الأحداث (RabbitMQ)
 
@@ -152,6 +155,9 @@ npm run keys:generate   # انسخ السطر الناتج إلى .env
 # 4) قاعدة البيانات
 npx prisma migrate dev
 npm run dev             # http://localhost:3001
+
+# 5) أول مدير (اختياري)
+ADMIN_EMAIL=admin@example.com ADMIN_PASSWORD=change_me_min_8_chars npm run seed:admin
 ```
 
 ## العرض التجريبي في المتصفح
@@ -185,4 +191,5 @@ npm test
 
 - الـ Refresh Tokens تُخزَّن كـ SHA-256 hash فقط، مع Rotation وكشف إعادة الاستخدام وإلغاء العائلة عند الاشتباه.
 - المفتاح الخاص لـ JWT يُولَّد محليًا ويوضع في `.env` (مستثنى من Git). باقي الخدمات تتحقق عبر المفتاح العام في JWKS فقط.
+- توكنات التجديد المنتهية تُحذف تلقائيًا يوميًا، والملغاة تبقى سبعة أيام لكشف إعادة الاستخدام ثم تُحذف.
 - ملفات `.env` و`.env.test` غير مرفوعة، والريبو يحتوي فقط على `.env.example`.
