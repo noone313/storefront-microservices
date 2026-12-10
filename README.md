@@ -179,6 +179,25 @@ docker exec ecommerce-postgres psql -U postgres -d product_db -c \
 
 في الصفحة: سجّل الدخول بالحساب التجريبي `test@example.com` وكلمة المرور `Password123`، ثم أنشئ طلبًا وراقب المخزون ينقص، وافتح لوحة رابيت إم كيو على `http://localhost:15672` لمشاهدة الطابور.
 
+## نشر الصور (GitHub Actions)
+
+سير العمل `.github/workflows/publish-images.yml` يعمل عند كل دفع إلى `main` أو يدويًا، ويبني أربع صور ويدفعها إلى سجل حاويات GitHub:
+
+- `ghcr.io/noone313/storefront-microservices/auth-service`
+- `ghcr.io/noone313/storefront-microservices/product-service`
+- `ghcr.io/noone313/storefront-microservices/order-service`
+- `ghcr.io/noone313/storefront-microservices/gateway`
+
+كل صورة تُوسم بـ `latest` وبوسم يحتوي مختصر رقم الكوميت، وتُستخدم ذاكرة بنّاء مشتركة لتسريع البناء. لا يحتاج السير عمل أي أسرار: يستخدم رمز GitHub التلقائي بصلاحية `packages: write`.
+
+> بعد أول تشغيل، إذا ظهرت الحزم خاصة، اجعل ظهورها عامًا من إعدادات الحزمة في GitHub.
+
+سحب صورة منشورة:
+
+```bash
+docker pull ghcr.io/noone313/storefront-microservices/gateway:latest
+```
+
 ## الاختبارات
 
 ```bash
