@@ -154,6 +154,25 @@ npx prisma migrate dev
 npm run dev             # http://localhost:3001
 ```
 
+## العرض التجريبي في المتصفح
+
+بعد تشغيل التجمع، شغّل صفحة العرض:
+
+```bash
+node demo/server.mjs   # http://localhost:8081
+```
+
+وأنشئ منتجًا تجريبيًا إن لم يكن موجودًا:
+
+```bash
+docker exec ecommerce-postgres psql -U postgres -d product_db -c \
+  "INSERT INTO products (id, name, price_cents, currency, stock, active, created_at, updated_at) \
+   VALUES ('c0000000-0000-4000-8000-000000000002', 'مصباح ذكي تجريبي', 25000, 'USD', 100, true, NOW(), NOW()) \
+   ON CONFLICT (id) DO UPDATE SET stock = 100;"
+```
+
+في الصفحة: سجّل الدخول بالحساب التجريبي `test@example.com` وكلمة المرور `Password123`، ثم أنشئ طلبًا وراقب المخزون ينقص، وافتح لوحة رابيت إم كيو على `http://localhost:15672` لمشاهدة الطابور.
+
 ## الاختبارات
 
 ```bash
