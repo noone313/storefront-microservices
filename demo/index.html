@@ -3,20 +3,21 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>تجربة معالجة الطلب: من المتصفح إلى الطابور</title>
+<title>تجربة المتجر: السلة والدفع والطابور</title>
 <style>
   :root { --bg:#f6f7f9; --card:#fff; --ink:#16181d; --muted:#6b7280; --line:#e5e7eb;
           --brand:#0f766e; --brand-ink:#fff; --warn:#b45309; --ok:#15803d; --err:#b91c1c; }
   * { box-sizing: border-box; }
   body { margin:0; background:var(--bg); color:var(--ink);
          font-family: "Segoe UI", Tahoma, Arial, sans-serif; }
-  .wrap { max-width: 980px; margin: 0 auto; padding: 28px 20px 60px; }
+  .wrap { max-width: 1020px; margin: 0 auto; padding: 28px 20px 60px; }
   h1 { font-size: 24px; margin: 0 0 6px; }
   .sub { color: var(--muted); font-size: 14px; margin-bottom: 22px; }
   .grid { display:grid; grid-template-columns: 1fr 1fr; gap:16px; }
-  @media (max-width: 760px){ .grid { grid-template-columns: 1fr; } }
+  @media (max-width: 800px){ .grid { grid-template-columns: 1fr; } }
   .card { background:var(--card); border:1px solid var(--line); border-radius:14px;
           padding:18px 18px 16px; box-shadow: 0 1px 2px rgba(0,0,0,.03); }
+  .card + .card { margin-top: 16px; }
   .card h2 { font-size:15px; margin:0 0 12px; color:var(--muted); font-weight:600; }
   .product-name { font-size:19px; font-weight:700; margin-bottom:2px; }
   .price { color:var(--muted); font-size:13px; margin-bottom:12px; }
@@ -33,24 +34,30 @@
   button { border:0; border-radius:9px; padding:10px 14px; font:inherit; font-weight:600;
            cursor:pointer; background:#eef1f4; color:var(--ink); }
   button.primary { background:var(--brand); color:var(--brand-ink); }
+  button.danger { background:#fee2e2; color:var(--err); }
   button:disabled { opacity:.5; cursor:not-allowed; }
   .hint { font-size:12.5px; color:var(--muted); line-height:1.9; margin-top:10px; }
   .diff { margin-top:12px; font-size:14px; color:var(--ink); min-height:22px; }
   .diff b { color:var(--brand); }
+  .links a { color:var(--brand); text-decoration:none; font-weight:600; }
+  .cart-item { display:flex; justify-content:space-between; align-items:center; gap:12px;
+               padding:9px 0; border-bottom:1px dashed var(--line); font-size:14px; }
+  .cart-item .meta { color:var(--muted); font-size:12.5px; }
+  .cart-total { font-weight:800; margin:12px 0 4px; }
+  .row2 { display:flex; gap:10px; }
+  .row2 > div { flex:1; }
   #log { background:#0f172a; color:#dbe3ee; border-radius:14px; padding:14px 16px;
          font-family:Consolas, monospace; font-size:12.5px; line-height:1.65;
          max-height:420px; overflow:auto; direction:ltr; text-align:left; white-space:pre-wrap; }
   .log-head { display:flex; justify-content:space-between; align-items:center; margin:24px 0 8px; }
   .log-head h2 { margin:0; font-size:15px; color:var(--muted); font-weight:600; }
   .tag { font-size:11px; padding:2px 8px; border-radius:999px; background:#eef1f4; color:var(--muted); }
-  .step { font-size:13px; color:var(--muted); margin-top:4px; }
-  .links a { color:var(--brand); text-decoration:none; font-weight:600; }
 </style>
 </head>
 <body>
 <div class="wrap">
-  <h1>تجربة معالجة الطلب من المتصفح إلى الطابور</h1>
-  <div class="sub">سجّل دخولًا، أنشئ طلبًا، وشاهد المخزون ينقص تلقائيًا بعد أن تصل الرسالة عبر رابيت إم كيو إلى خدمة المنتجات.</div>
+  <h1>تجربة المتجر: السلة والدفع والطابور</h1>
+  <div class="sub">سجّل دخولًا، أضف للسلة، أتمّ الشراء ببطاقة محاكاة، وشاهد المخزون ينقص والطابور يستقبل الحدث.</div>
 
   <div class="grid">
     <div class="card">
@@ -63,29 +70,50 @@
       </div>
       <div class="diff" id="p-diff"></div>
       <div class="pid" id="p-id"></div>
+      <label>الكمية</label>
+      <input id="add-qty" class="qty" type="number" min="1" max="100" value="1" />
       <div class="btns">
+        <button class="primary" id="btn-add" disabled>أضف إلى السلة</button>
         <button id="btn-refresh">تحديث المخزون</button>
       </div>
     </div>
 
     <div class="card">
-      <h2>خطوات التجربة</h2>
+      <h2>تسجيل الدخول</h2>
       <label>البريد الإلكتروني</label>
       <input id="email" value="test@example.com" />
       <label>كلمة المرور</label>
       <input id="password" type="password" value="Password123" />
-      <label>الكمية المطلوبة</label>
-      <input id="qty" class="qty" type="number" min="1" max="100" value="1" />
       <div class="btns">
-        <button class="primary" id="btn-login">١) تسجيل الدخول</button>
-        <button class="primary" id="btn-order" disabled>٢) إنشاء طلب</button>
+        <button class="primary" id="btn-login">تسجيل الدخول</button>
       </div>
       <div class="hint">
         راقب الطابور في لوحة رابيت إم كيو على
         <span class="links"><a href="http://localhost:15672" target="_blank">هذا الرابط</a></span>
         باسم <b>product-service.order-created</b>.
-        ملاحظة: الرسالة تُستهلك في أجزاء من الثانية، فسترى معدل النشر أكثر من تراكم الرسائل.
       </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>السلة والدفع المحاكى</h2>
+    <div class="hint" id="cart-empty">السلة فارغة — سجّل الدخول ثم أضف منتجًا.</div>
+    <div id="cart-list"></div>
+    <div class="cart-total" id="cart-total"></div>
+    <div class="btns">
+      <button class="danger" id="btn-clear-cart" disabled>تفريغ السلة</button>
+    </div>
+
+    <label>رقم البطاقة (أي رقم يُقبل، وما ينتهي بـ 0000 يُرفض للتوضيح)</label>
+    <input id="card-number" value="4111111111111111" />
+    <label>الاسم على البطاقة</label>
+    <input id="card-name" value="مستخدم تجريبي" />
+    <div class="row2">
+      <div><label>تاريخ الانتهاء</label><input id="card-expiry" value="12/30" /></div>
+      <div><label>رمز التحقق</label><input id="card-cvv" value="123" /></div>
+    </div>
+    <div class="btns">
+      <button class="primary" id="btn-checkout" disabled>إتمام الشراء والدفع</button>
     </div>
   </div>
 
@@ -99,13 +127,11 @@
 <script>
   // كل المرور عبر البوابة الموحدة
   const API = "http://localhost:8080";
-  const AUTH = API;
-  const CATALOG = API;
-  const ORDERS = API;
 
   const $ = (id) => document.getElementById(id);
   let token = null;
   let product = null;
+  let cart = { items: [], totalCents: 0 };
 
   function stamp() {
     return new Date().toLocaleTimeString("ar-IQ", { hour12: false });
@@ -128,9 +154,19 @@
 
   const money = (cents, currency) => (cents / 100).toFixed(2) + " " + (currency || "");
 
+  async function api(path, options = {}) {
+    const headers = { "content-type": "application/json", ...(options.headers || {}) };
+    if (token) headers.authorization = "Bearer " + token;
+    const res = await fetch(API + path, { ...options, headers });
+    let body = null;
+    try { body = await res.json(); } catch { body = null; }
+    return { res, body };
+  }
+
   function renderProduct() {
     if (!product) {
       $("p-name").textContent = "لا يوجد منتج فعّال";
+      $("p-stock").textContent = "—";
       return;
     }
     $("p-name").textContent = product.name;
@@ -139,70 +175,150 @@
     $("p-id").textContent = "معرّف المنتج: " + product.id;
   }
 
+  function renderCart() {
+    const list = $("cart-list");
+    list.textContent = "";
+    const hasItems = cart.items.length > 0;
+
+    $("cart-empty").style.display = hasItems ? "none" : "block";
+    $("cart-total").textContent = hasItems
+      ? "الإجمالي: " + money(cart.totalCents, product ? product.currency : "")
+      : "";
+    $("btn-clear-cart").disabled = !hasItems;
+    $("btn-checkout").disabled = !hasItems || !token;
+
+    for (const item of cart.items) {
+      const row = document.createElement("div");
+      row.className = "cart-item";
+
+      const info = document.createElement("div");
+      const name = document.createElement("div");
+      name.textContent = item.product ? item.product.name : "منتج غير متوفر";
+      const meta = document.createElement("div");
+      meta.className = "meta";
+      meta.textContent = item.product
+        ? item.quantity + " × " + money(item.product.priceCents, item.product.currency) +
+          " = " + money(item.lineTotalCents, item.product.currency)
+        : "الكمية: " + item.quantity;
+      info.appendChild(name);
+      info.appendChild(meta);
+
+      const remove = document.createElement("button");
+      remove.className = "danger";
+      remove.textContent = "حذف";
+      remove.addEventListener("click", () => removeFromCart(item.productId));
+
+      row.appendChild(info);
+      row.appendChild(remove);
+      list.appendChild(row);
+    }
+  }
+
   async function loadProduct() {
-    const res = await fetch(CATALOG + "/products");
-    const body = await res.json();
-    product = body.products && body.products[0] ? body.products[0] : null;
+    const { res, body } = await api("/products?limit=5");
+    product = body && body.products && body.products[0] ? body.products[0] : null;
     renderProduct();
-    log("جلب المنتجات من خدمة المنتجات", { status: res.status, product: product });
-    return product;
+    log("جلب المنتجات من خدمة المنتجات", { status: res.status, product });
+  }
+
+  async function loadCart() {
+    if (!token) { cart = { items: [], totalCents: 0 }; renderCart(); return; }
+    const { res, body } = await api("/cart");
+    cart = body || { items: [], totalCents: 0 };
+    renderCart();
+    log("جلب السلة", { status: res.status, items: cart.items.length, totalCents: cart.totalCents });
   }
 
   async function login() {
-    const res = await fetch(AUTH + "/auth/login", {
+    const { res, body } = await api("/auth/login", {
       method: "POST",
-      headers: { "content-type": "application/json" },
       body: JSON.stringify({ email: $("email").value.trim(), password: $("password").value }),
     });
-    const body = await res.json();
     if (res.ok) {
       token = body.accessToken;
-      $("btn-order").disabled = false;
+      $("btn-add").disabled = false;
       setStatus("تم تسجيل الدخول", "ok");
       log("تسجيل الدخول عبر خدمة المصادقة", {
         status: res.status,
         user: body.user,
         accessToken: token.slice(0, 24) + "…",
-        refreshToken: body.refreshToken.slice(0, 12) + "…",
       });
+      await loadCart();
     } else {
       setStatus("فشل تسجيل الدخول", "err");
       log("فشل تسجيل الدخول", { status: res.status, body });
     }
   }
 
-  async function createOrder() {
-    if (!token) return;
-    if (!product) { await loadProduct(); if (!product) return; }
-    const quantity = Math.max(1, Math.min(100, Number($("qty").value) || 1));
-    const before = product.stock;
-
-    const res = await fetch(ORDERS + "/orders", {
+  async function addToCart() {
+    if (!token || !product) return;
+    const quantity = Math.max(1, Math.min(100, Number($("add-qty").value) || 1));
+    const { res, body } = await api("/cart/items", {
       method: "POST",
-      headers: { "content-type": "application/json", authorization: "Bearer " + token },
-      body: JSON.stringify({ items: [{ productId: product.id, quantity }] }),
+      body: JSON.stringify({ productId: product.id, quantity }),
     });
-    const body = await res.json();
-    log("إنشاء الطلب عبر خدمة الطلبات", { status: res.status, body });
+    log("إضافة إلى السلة", { status: res.status, body });
+    await loadCart();
+  }
+
+  async function removeFromCart(productId) {
+    const { res } = await api("/cart/items/" + productId, { method: "DELETE" });
+    log("حذف عنصر من السلة", { status: res.status, productId });
+    await loadCart();
+  }
+
+  async function clearCart() {
+    const { res } = await api("/cart", { method: "DELETE" });
+    log("تفريغ السلة", { status: res.status });
+    await loadCart();
+  }
+
+  async function checkout() {
+    if (!token) return;
+    const before = product ? product.stock : null;
+    const card = {
+      cardNumber: $("card-number").value.trim(),
+      cardName: $("card-name").value.trim(),
+      expiry: $("card-expiry").value.trim(),
+      cvv: $("card-cvv").value.trim(),
+    };
+
+    const { res, body } = await api("/cart/checkout", {
+      method: "POST",
+      body: JSON.stringify(card),
+    });
+    log("إتمام الشراء والدفع", { status: res.status, body });
 
     if (!res.ok) {
-      setStatus("فشل إنشاء الطلب", "err");
-      $("p-diff").textContent = body.error ? body.error.message : "";
+      setStatus("فشل الدفع أو الشراء", "err");
+      $("p-diff").textContent = body && body.error ? body.error.message : "";
+      await loadCart();
       return;
     }
 
-    $("p-diff").textContent = "الطلب أُنشئ — بانتظار معالجة الحدث…";
+    $("p-diff").textContent = "بانتظار معالجة حدث الطلب…";
     await new Promise((r) => setTimeout(r, 900));
-    await loadProduct();
-    $("p-diff").innerHTML = "المخزون: <b>" + before + "</b> ← <b>" + (product ? product.stock : "؟") + "</b>";
-    setStatus("تم إنشاء الطلب وتحديث المخزون", "ok");
+    await Promise.all([loadProduct(), loadCart()]);
+    if (product && before !== null) {
+      $("p-diff").innerHTML = "المخزون: <b>" + before + "</b> ← <b>" + product.stock + "</b>";
+    }
+    const paid = body.paid;
+    setStatus(
+      paid
+        ? "تم الدفع والطلب " + body.order.status
+        : "الطلب " + body.order.status + " بانتظار الدفع",
+      "ok",
+    );
   }
 
   $("btn-login").addEventListener("click", () => login().catch((e) => log("خطأ", String(e))));
-  $("btn-order").addEventListener("click", () => createOrder().catch((e) => log("خطأ", String(e))));
+  $("btn-add").addEventListener("click", () => addToCart().catch((e) => log("خطأ", String(e))));
+  $("btn-clear-cart").addEventListener("click", () => clearCart().catch((e) => log("خطأ", String(e))));
+  $("btn-checkout").addEventListener("click", () => checkout().catch((e) => log("خطأ", String(e))));
   $("btn-refresh").addEventListener("click", () => loadProduct().catch((e) => log("خطأ", String(e))));
 
   loadProduct().catch((e) => log("تعذر جلب المنتجات — هل الخدمات تعمل؟", String(e)));
+  renderCart();
 </script>
 </body>
 </html>

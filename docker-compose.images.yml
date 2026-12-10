@@ -1,0 +1,34 @@
+# وضع التشغيل من الصور المنشورة في سجل حاويات جيت هب
+# الاستخدام: docker compose -f docker-compose.yml -f docker-compose.images.yml up -d
+
+services:
+  postgres:
+    ports: !reset []
+
+  rabbitmq:
+    ports: !reset []
+
+  auth-service:
+    image: ghcr.io/noone313/storefront-microservices/auth-service:latest
+    build: !reset null
+    pull_policy: always
+
+  product-service:
+    image: ghcr.io/noone313/storefront-microservices/product-service:latest
+    build: !reset null
+    pull_policy: always
+
+  order-service:
+    image: ghcr.io/noone313/storefront-microservices/order-service:latest
+    build: !reset null
+    pull_policy: always
+
+  payment-service:
+    image: ghcr.io/noone313/storefront-microservices/payment-service:latest
+    build: !reset null
+    pull_policy: always
+
+  gateway:
+    image: ghcr.io/noone313/storefront-microservices/gateway:latest
+    build: !reset null
+    pull_policy: always

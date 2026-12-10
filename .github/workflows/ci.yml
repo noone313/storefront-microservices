@@ -1,0 +1,129 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - "5433:5432"
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+      rabbitmq:
+        image: rabbitmq:3-management-alpine
+        ports:
+          - "5672:5672"
+        options: >-
+          --health-cmd "rabbitmq-diagnostics -q ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 20
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Create test databases
+        env:
+          PGPASSWORD: postgres
+        run: |
+          for db in auth_test_db product_test_db order_test_db payment_test_db; do
+            psql -h 127.0.0.1 -p 5433 -U postgres -c "CREATE DATABASE $db"
+          done
+
+      - name: Write test env files
+        run: |
+          cat > services/auth-service/.env.test <<'EOF'
+          NODE_ENV=test
+          PORT=3002
+          LOG_LEVEL=silent
+          DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5433/auth_test_db?schema=public"
+          AUTH_RATE_LIMIT_MAX=1000
+          EOF
+          cat > services/product-service/.env.test <<'EOF'
+          NODE_ENV=test
+          PORT=3003
+          LOG_LEVEL=silent
+          DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5433/product_test_db?schema=public"
+          JWT_ISSUER=auth-service
+          JWT_AUDIENCE=ecommerce-api
+          AUTH_JWKS_URL=http://127.0.0.1:3999/.well-known/jwks.json
+          TEST_JWKS_PORT=3999
+          TEST_RABBITMQ_URL=amqp://guest:guest@127.0.0.1:5672
+          EOF
+          cat > services/order-service/.env.test <<'EOF'
+          NODE_ENV=test
+          PORT=3004
+          LOG_LEVEL=silent
+          DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5433/order_test_db?schema=public"
+          JWT_ISSUER=auth-service
+          JWT_AUDIENCE=ecommerce-api
+          AUTH_JWKS_URL=http://127.0.0.1:4001/.well-known/jwks.json
+          TEST_JWKS_PORT=4001
+          PRODUCT_SERVICE_URL=http://127.0.0.1:4002
+          TEST_PRODUCT_PORT=4002
+          PAYMENT_SERVICE_URL=http://127.0.0.1:4004
+          TEST_PAYMENT_PORT=4004
+          RABBITMQ_URL=amqp://guest:guest@127.0.0.1:5999
+          EOF
+          cat > services/payment-service/.env.test <<'EOF'
+          NODE_ENV=test
+          PORT=3005
+          LOG_LEVEL=silent
+          DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5433/payment_test_db?schema=public"
+          JWT_ISSUER=auth-service
+          JWT_AUDIENCE=ecommerce-api
+          AUTH_JWKS_URL=http://127.0.0.1:4003/.well-known/jwks.json
+          TEST_JWKS_PORT=4003
+          EOF
+
+      - name: Test auth-service
+        working-directory: services/auth-service
+        run: |
+          npm ci
+          DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5433/auth_test_db" npx prisma generate
+          npm run test:db:migrate
+          npx tsc --noEmit
+          npm test
+
+      - name: Test product-service
+        working-directory: services/product-service
+        run: |
+          npm ci
+          DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5433/product_test_db" npx prisma generate
+          npm run test:db:migrate
+          npx tsc --noEmit
+          npm test
+
+      - name: Test order-service
+        working-directory: services/order-service
+        run: |
+          npm ci
+          DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5433/order_test_db" npx prisma generate
+          npm run test:db:migrate
+          npx tsc --noEmit
+          npm test
+
+      - name: Test payment-service
+        working-directory: services/payment-service
+        run: |
+          npm ci
+          DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5433/payment_test_db" npx prisma generate
+          npm run test:db:migrate
+          npx tsc --noEmit
+          npm test
