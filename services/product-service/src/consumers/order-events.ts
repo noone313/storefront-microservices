@@ -1,16 +1,59 @@
 import amqp, { Channel } from "amqplib";
 import { config } from "../config";
+import { prisma } from "../db";
 import { logger } from "../logger";
 import { applyOrderCancelled, applyOrderCreated } from "../services/product.service";
 
-interface OrderCreatedEvent {
+export interface OrderCreatedEvent {
+  eventId: string;
   orderId: string;
   items: { productId: string; quantity: number }[];
 }
 
-interface OrderCancelledEvent {
+export interface OrderCancelledEvent {
+  eventId: string;
   orderId: string;
   items: { productId: string; quantity: number }[];
+}
+
+const isDuplicateEvent = (err: unknown) => (err as { code?: string }).code === "P2002";
+
+// تسجيل الحدث وتطبيق أثره في معاملة واحدة: تكرار نفس الحدث لا يضاعف الأثر
+export async function handleOrderCreated(event: OrderCreatedEvent) {
+  try {
+    const skipped = await prisma.$transaction(async (tx) => {
+      await tx.processedEvent.create({
+        data: { eventId: event.eventId, type: "order.created" },
+      });
+      return applyOrderCreated(event.items ?? [], tx);
+    });
+    if (skipped.length > 0) {
+      logger.warn({ orderId: event.orderId, skipped }, "insufficient stock for some items");
+    }
+  } catch (err) {
+    if (isDuplicateEvent(err)) {
+      logger.info({ eventId: event.eventId }, "duplicate order.created ignored");
+      return;
+    }
+    throw err;
+  }
+}
+
+export async function handleOrderCancelled(event: OrderCancelledEvent) {
+  try {
+    await prisma.$transaction(async (tx) => {
+      await tx.processedEvent.create({
+        data: { eventId: event.eventId, type: "order.cancelled" },
+      });
+      await applyOrderCancelled(event.items ?? [], tx);
+    });
+  } catch (err) {
+    if (isDuplicateEvent(err)) {
+      logger.info({ eventId: event.eventId }, "duplicate order.cancelled ignored");
+      return;
+    }
+    throw err;
+  }
 }
 
 async function connectWithRetry() {
@@ -62,15 +105,10 @@ export async function startOrderConsumers() {
   await channel.prefetch(10);
 
   await consume(channel, "product-service.order-created", "order.created", async (data) => {
-    const event = data as OrderCreatedEvent;
-    const skipped = await applyOrderCreated(event.items ?? []);
-    if (skipped.length > 0) {
-      logger.warn({ orderId: event.orderId, skipped }, "insufficient stock for some items");
-    }
+    await handleOrderCreated(data as OrderCreatedEvent);
   });
 
   await consume(channel, "product-service.order-cancelled", "order.cancelled", async (data) => {
-    const event = data as OrderCancelledEvent;
-    await applyOrderCancelled(event.items ?? []);
+    await handleOrderCancelled(data as OrderCancelledEvent);
   });
 }

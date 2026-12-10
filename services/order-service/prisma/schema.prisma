@@ -38,3 +38,15 @@ model OrderItem {
   @@index([orderId])
   @@map("order_items")
 }
+
+model OutboxEvent {
+  id          String    @id
+  type        String
+  payload     Json
+  attempts    Int       @default(0)
+  createdAt   DateTime  @default(now()) @map("created_at")
+  publishedAt DateTime? @map("published_at")
+
+  @@index([publishedAt])
+  @@map("outbox_events")
+}

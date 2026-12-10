@@ -1,6 +1,9 @@
+import { randomUUID } from "node:crypto";
 import { config } from "../config";
 import { prisma } from "../db";
 import { AppError } from "../errors";
+import { Prisma } from "../generated/prisma/client";
+import type { OrderCancelledEvent, OrderCreatedEvent } from "../events/publisher";
 
 type ItemInput = { productId: string; quantity: number };
 
@@ -34,9 +37,32 @@ export async function createOrder(userId: string, items: ItemInput[]) {
 
   const totalCents = lines.reduce((sum, line) => sum + line.unitPriceCents * line.quantity, 0);
 
-  return prisma.order.create({
-    data: { userId, totalCents, items: { create: lines } },
-    include: { items: true },
+  // الطلب والحدث في معاملة واحدة: لا طلب بلا حدث في الـ outbox ولا العكس
+  return prisma.$transaction(async (tx) => {
+    const order = await tx.order.create({
+      data: { userId, totalCents, items: { create: lines } },
+      include: { items: true },
+    });
+
+    const eventId = randomUUID();
+    const payload: OrderCreatedEvent = {
+      eventId,
+      event: "order.created",
+      orderId: order.id,
+      userId: order.userId,
+      totalCents: order.totalCents,
+      items: order.items.map((i) => ({
+        productId: i.productId,
+        quantity: i.quantity,
+        unitPriceCents: i.unitPriceCents,
+      })),
+      occurredAt: new Date().toISOString(),
+    };
+    await tx.outboxEvent.create({
+      data: { id: eventId, type: "order.created", payload: payload as unknown as Prisma.InputJsonValue },
+    });
+
+    return order;
   });
 }
 
@@ -73,11 +99,28 @@ export async function cancelOrder(id: string, user: { id: string; role: string }
     throw new AppError(403, "Forbidden");
   }
 
-  const result = await prisma.order.updateMany({
-    where: { id, status: "PENDING" },
-    data: { status: "CANCELLED" },
-  });
-  if (result.count === 0) throw new AppError(409, "Order cannot be cancelled");
+  return prisma.$transaction(async (tx) => {
+    const result = await tx.order.updateMany({
+      where: { id, status: "PENDING" },
+      data: { status: "CANCELLED" },
+    });
+    if (result.count === 0) throw new AppError(409, "Order cannot be cancelled");
 
-  return prisma.order.findUniqueOrThrow({ where: { id }, include: { items: true } });
+    const order = await tx.order.findUniqueOrThrow({ where: { id }, include: { items: true } });
+
+    const eventId = randomUUID();
+    const payload: OrderCancelledEvent = {
+      eventId,
+      event: "order.cancelled",
+      orderId: order.id,
+      userId: order.userId,
+      items: order.items.map((i) => ({ productId: i.productId, quantity: i.quantity })),
+      occurredAt: new Date().toISOString(),
+    };
+    await tx.outboxEvent.create({
+      data: { id: eventId, type: "order.cancelled", payload: payload as unknown as Prisma.InputJsonValue },
+    });
+
+    return order;
+  });
 }

@@ -1,11 +1,13 @@
 import { after, before, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import request from "supertest";
 import { SignJWT, importPKCS8 } from "jose";
 import { app } from "./app";
 import { config } from "./config";
 import { prisma } from "./db";
 import { applyOrderCancelled, applyOrderCreated } from "./services/product.service";
+import { handleOrderCancelled, handleOrderCreated } from "./consumers/order-events";
 
 const userId = "11111111-1111-1111-1111-111111111111";
 let privateKeyPromise: ReturnType<typeof importPKCS8> | undefined;
@@ -46,6 +48,7 @@ describe("product-service", () => {
   });
 
   beforeEach(async () => {
+    await prisma.processedEvent.deleteMany();
     await prisma.product.deleteMany();
   });
 
@@ -233,6 +236,34 @@ describe("product-service", () => {
 
     await applyOrderCancelled([{ productId: product.id, quantity: 2 }]);
     const row = await prisma.product.findUniqueOrThrow({ where: { id: product.id } });
+    assert.equal(row.stock, 5);
+  });
+
+  it("consumers are idempotent per eventId", async () => {
+    const product = await prisma.product.create({
+      data: { name: "Idem", priceCents: 1000, stock: 5 },
+    });
+    const created = {
+      eventId: randomUUID(),
+      orderId: randomUUID(),
+      items: [{ productId: product.id, quantity: 2 }],
+    };
+
+    await handleOrderCreated(created);
+    await handleOrderCreated(created);
+
+    let row = await prisma.product.findUniqueOrThrow({ where: { id: product.id } });
+    assert.equal(row.stock, 3);
+
+    const cancelled = {
+      eventId: randomUUID(),
+      orderId: created.orderId,
+      items: [{ productId: product.id, quantity: 2 }],
+    };
+    await handleOrderCancelled(cancelled);
+    await handleOrderCancelled(cancelled);
+
+    row = await prisma.product.findUniqueOrThrow({ where: { id: product.id } });
     assert.equal(row.stock, 5);
   });
 

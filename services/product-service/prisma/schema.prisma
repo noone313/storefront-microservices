@@ -21,3 +21,11 @@ model Product {
 
   @@map("products")
 }
+
+model ProcessedEvent {
+  eventId     String   @id @map("event_id")
+  type        String
+  processedAt DateTime @default(now()) @map("processed_at")
+
+  @@map("processed_events")
+}

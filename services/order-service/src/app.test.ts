@@ -5,6 +5,7 @@ import { SignJWT, importPKCS8 } from "jose";
 import { app } from "./app";
 import { config } from "./config";
 import { prisma } from "./db";
+import { flushOutbox } from "./events/publisher";
 
 // يجب أن يطابق المعرّف في src/test/setup.ts (خدمة المنتجات الوهمية)
 const PRODUCT_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -45,6 +46,7 @@ describe("order-service", () => {
   });
 
   beforeEach(async () => {
+    await prisma.outboxEvent.deleteMany();
     await prisma.orderItem.deleteMany();
     await prisma.order.deleteMany();
   });
@@ -236,6 +238,43 @@ describe("order-service", () => {
       .post("/orders/44444444-4444-4444-8444-444444444444/cancel")
       .set("Authorization", `Bearer ${token}`);
     assert.equal(unknown.status, 404);
+  });
+
+  it("stores order events in the outbox with the same eventId", async () => {
+    const token = await signToken("USER");
+    await createOrderWith(token, [{ productId: PRODUCT_ID, quantity: 1 }]);
+
+    const rows = await prisma.outboxEvent.findMany();
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].type, "order.created");
+    assert.equal(rows[0].publishedAt, null);
+    const payload = rows[0].payload as { eventId: string };
+    assert.equal(payload.eventId, rows[0].id);
+  });
+
+  it("stores a cancellation event in the outbox", async () => {
+    const token = await signToken("USER");
+    const created = await createOrderWith(token, [{ productId: PRODUCT_ID, quantity: 1 }]);
+    await request(app)
+      .post(`/orders/${created.body.order.id}/cancel`)
+      .set("Authorization", `Bearer ${token}`);
+
+    const rows = await prisma.outboxEvent.findMany({ orderBy: { createdAt: "asc" } });
+    assert.deepEqual(
+      rows.map((r) => r.type),
+      ["order.created", "order.cancelled"],
+    );
+  });
+
+  it("keeps unpublished events for retry when the broker is unreachable", async () => {
+    const token = await signToken("USER");
+    await createOrderWith(token, [{ productId: PRODUCT_ID, quantity: 1 }]);
+
+    await assert.rejects(flushOutbox());
+
+    const row = await prisma.outboxEvent.findFirstOrThrow();
+    assert.equal(row.publishedAt, null);
+    assert.ok(row.attempts >= 1);
   });
 
   it("rejects a garbage token", async () => {

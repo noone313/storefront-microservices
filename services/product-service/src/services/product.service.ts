@@ -1,5 +1,8 @@
 import { prisma } from "../db";
 import { AppError } from "../errors";
+import { Prisma } from "../generated/prisma/client";
+
+type Db = Prisma.TransactionClient | typeof prisma;
 
 export function listActive() {
   return prisma.product.findMany({
@@ -44,10 +47,11 @@ export async function update(
 // خصم المخزون عند وصول حدث طلب جديد. يرجع معرّفات المنتجات التي لم يتوفر لها مخزون
 export async function applyOrderCreated(
   items: { productId: string; quantity: number }[],
+  db: Db = prisma,
 ): Promise<string[]> {
   const skipped: string[] = [];
   for (const item of items) {
-    const result = await prisma.product.updateMany({
+    const result = await db.product.updateMany({
       where: { id: item.productId, stock: { gte: item.quantity } },
       data: { stock: { decrement: item.quantity } },
     });
@@ -57,9 +61,12 @@ export async function applyOrderCreated(
 }
 
 // إرجاع المخزون عند إلغاء الطلب (حدث تعويضي)
-export async function applyOrderCancelled(items: { productId: string; quantity: number }[]) {
+export async function applyOrderCancelled(
+  items: { productId: string; quantity: number }[],
+  db: Db = prisma,
+) {
   for (const item of items) {
-    await prisma.product.updateMany({
+    await db.product.updateMany({
       where: { id: item.productId },
       data: { stock: { increment: item.quantity } },
     });
