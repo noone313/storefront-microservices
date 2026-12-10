@@ -5,6 +5,7 @@ import cors from "cors";
 import pinoHttp from "pino-http";
 import { prisma } from "./db";
 import { orderRouter } from "./routes/order.routes";
+import { cartRouter } from "./routes/cart.routes";
 import { errorHandler, notFound } from "./middlewares/error-handler";
 import { config } from "./config";
 import { logger } from "./logger";
@@ -83,6 +84,7 @@ app.get("/ready", async (_req: Request, res: Response) => {
 });
 
 app.use("/orders", orderRouter);
+app.use("/cart", cartRouter);
 
 app.use(notFound);
 app.use(errorHandler);

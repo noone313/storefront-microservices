@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { createOrderSchema, listOrdersQuerySchema } from "../schemas/order.schema";
+import { simulatedCardSchema } from "../schemas/cart.schema";
 import * as orderService from "../services/order.service";
 import { authenticate } from "../middlewares/authenticate";
 import { flushOutbox } from "../events/publisher";
@@ -46,7 +47,9 @@ orderRouter.get("/:id", authenticate, async (req, res, next) => {
 
 orderRouter.post("/:id/pay", authenticate, async (req, res, next) => {
   try {
-    res.json({ order: await orderService.payOrder(paramId(req.params.id), req.user!) });
+    const card = simulatedCardSchema.parse(req.body ?? {});
+    const order = await orderService.payOrder(paramId(req.params.id), req.user!, card);
+    res.json({ order, payment: { simulated: true, reference: order.paymentRef } });
   } catch (err) {
     next(err);
   }

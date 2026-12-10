@@ -19,11 +19,24 @@ model Order {
   userId     String      @map("user_id")
   totalCents Int         @map("total_cents")
   status     OrderStatus @default(PENDING)
+  paymentRef String?     @map("payment_ref")
   createdAt  DateTime    @default(now()) @map("created_at")
   items      OrderItem[]
 
   @@index([userId])
   @@map("orders")
+}
+
+model CartItem {
+  id        String   @id @default(uuid())
+  userId    String   @map("user_id")
+  productId String   @map("product_id")
+  quantity  Int
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@unique([userId, productId])
+  @@index([userId])
+  @@map("cart_items")
 }
 
 model OrderItem {

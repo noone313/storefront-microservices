@@ -49,6 +49,7 @@ describe("order-service", () => {
     await prisma.outboxEvent.deleteMany();
     await prisma.orderItem.deleteMany();
     await prisma.order.deleteMany();
+    await prisma.cartItem.deleteMany();
   });
 
   after(async () => {
@@ -145,6 +146,137 @@ describe("order-service", () => {
       .get("/orders/33333333-3333-3333-3333-333333333333")
       .set("Authorization", `Bearer ${token}`);
     assert.equal(res.status, 404);
+  });
+
+  it("cart: add, merge, list with live prices, update, remove and clear", async () => {
+    const token = await signToken("USER");
+    const auth = { Authorization: `Bearer ${token}` };
+
+    const add = await request(app).post("/cart/items").set(auth).send({ productId: PRODUCT_ID });
+    assert.equal(add.status, 201);
+    assert.equal(add.body.item.quantity, 1);
+
+    await request(app).post("/cart/items").set(auth).send({ productId: PRODUCT_ID, quantity: 2 });
+
+    const list = await request(app).get("/cart").set(auth);
+    assert.equal(list.status, 200);
+    assert.equal(list.body.items.length, 1);
+    assert.equal(list.body.items[0].quantity, 3);
+    assert.equal(list.body.items[0].product.priceCents, 25000);
+    assert.equal(list.body.totalCents, 75000);
+
+    const patch = await request(app)
+      .patch(`/cart/items/${PRODUCT_ID}`)
+      .set(auth)
+      .send({ quantity: 4 });
+    assert.equal(patch.status, 200);
+    assert.equal(patch.body.item.quantity, 4);
+
+    const invalid = await request(app)
+      .post("/cart/items")
+      .set(auth)
+      .send({ productId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" });
+    assert.equal(invalid.status, 400);
+
+    const removed = await request(app).delete(`/cart/items/${PRODUCT_ID}`).set(auth);
+    assert.equal(removed.status, 204);
+
+    await request(app).post("/cart/items").set(auth).send({ productId: PRODUCT_ID });
+    const cleared = await request(app).delete("/cart").set(auth);
+    assert.equal(cleared.status, 204);
+
+    const empty = await request(app).get("/cart").set(auth);
+    assert.equal(empty.body.items.length, 0);
+    assert.equal(empty.body.totalCents, 0);
+  });
+
+  it("cart checkout creates a PENDING order and clears the cart", async () => {
+    const token = await signToken("USER");
+    const auth = { Authorization: `Bearer ${token}` };
+
+    await request(app)
+      .post("/cart/items")
+      .set(auth)
+      .send({ productId: PRODUCT_ID, quantity: 2 });
+
+    const out = await request(app).post("/cart/checkout").set(auth).send({});
+    assert.equal(out.status, 201);
+    assert.equal(out.body.paid, false);
+    assert.equal(out.body.order.status, "PENDING");
+    assert.equal(out.body.order.totalCents, 50000);
+    assert.equal(await prisma.order.count(), 1);
+
+    const cart = await request(app).get("/cart").set(auth);
+    assert.equal(cart.body.items.length, 0);
+  });
+
+  it("cart checkout rejects an empty cart", async () => {
+    const token = await signToken("USER");
+    const res = await request(app)
+      .post("/cart/checkout")
+      .set("Authorization", `Bearer ${token}`)
+      .send({});
+    assert.equal(res.status, 400);
+    assert.equal(res.body.error.message, "Cart is empty");
+  });
+
+  it("checkout with a simulated card pays immediately", async () => {
+    const token = await signToken("USER");
+    const auth = { Authorization: `Bearer ${token}` };
+
+    await request(app).post("/cart/items").set(auth).send({ productId: PRODUCT_ID });
+
+    const out = await request(app).post("/cart/checkout").set(auth).send({
+      cardNumber: "4111111111111111",
+      cardName: "Test User",
+      expiry: "12/30",
+      cvv: "123",
+    });
+    assert.equal(out.status, 201);
+    assert.equal(out.body.paid, true);
+    assert.equal(out.body.order.status, "PAID");
+    assert.match(out.body.order.paymentRef, /^SIM-/);
+  });
+
+  it("checkout declines a card ending in 0000 without creating an order", async () => {
+    const token = await signToken("USER");
+    const auth = { Authorization: `Bearer ${token}` };
+
+    await request(app).post("/cart/items").set(auth).send({ productId: PRODUCT_ID });
+
+    const out = await request(app)
+      .post("/cart/checkout")
+      .set(auth)
+      .send({ cardNumber: "4000000000000000" });
+    assert.equal(out.status, 402);
+    assert.equal(out.body.error.message, "Payment declined by simulated gateway");
+    assert.equal(await prisma.order.count(), 0);
+
+    const cart = await request(app).get("/cart").set(auth);
+    assert.equal(cart.body.items.length, 1);
+  });
+
+  it("pay endpoint declines cards ending in 0000 and can pay later without a card", async () => {
+    const token = await signToken("USER");
+    const auth = { Authorization: `Bearer ${token}` };
+
+    await request(app).post("/cart/items").set(auth).send({ productId: PRODUCT_ID });
+    const out = await request(app).post("/cart/checkout").set(auth).send({});
+    const id = out.body.order.id;
+
+    const declined = await request(app)
+      .post(`/orders/${id}/pay`)
+      .set(auth)
+      .send({ cardNumber: "4000000000000000" });
+    assert.equal(declined.status, 402);
+
+    const still = await request(app).get(`/orders/${id}`).set(auth);
+    assert.equal(still.body.order.status, "PENDING");
+
+    const paid = await request(app).post(`/orders/${id}/pay`).set(auth).send({});
+    assert.equal(paid.status, 200);
+    assert.equal(paid.body.order.status, "PAID");
+    assert.match(paid.body.payment.reference, /^SIM-/);
   });
 
   it("POST /orders/:id/pay confirms payment once, then rejects with 409", async () => {

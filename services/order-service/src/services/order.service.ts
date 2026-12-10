@@ -7,7 +7,7 @@ import type { OrderCancelledEvent, OrderCreatedEvent } from "../events/publisher
 
 type ItemInput = { productId: string; quantity: number };
 
-async function fetchProduct(productId: string) {
+export async function fetchProduct(productId: string) {
   const res = await fetch(`${config.PRODUCT_SERVICE_URL}/products/${productId}`);
   if (res.status === 404) throw new AppError(400, "Invalid product in order");
   if (!res.ok) throw new AppError(502, "Product service unavailable");
@@ -17,7 +17,11 @@ async function fetchProduct(productId: string) {
   return body.product;
 }
 
-export async function createOrder(userId: string, items: ItemInput[]) {
+export async function createOrder(
+  userId: string,
+  items: ItemInput[],
+  options: { clearCart?: boolean } = {},
+) {
   const aggregated = new Map<string, number>();
   for (const item of items) {
     aggregated.set(item.productId, (aggregated.get(item.productId) ?? 0) + item.quantity);
@@ -62,6 +66,10 @@ export async function createOrder(userId: string, items: ItemInput[]) {
       data: { id: eventId, type: "order.created", payload: payload as unknown as Prisma.InputJsonValue },
     });
 
+    if (options.clearCart) {
+      await tx.cartItem.deleteMany({ where: { userId } });
+    }
+
     return order;
   });
 }
@@ -98,17 +106,40 @@ export async function getOrder(id: string, user: { id: string; role: string }) {
   return order;
 }
 
-export async function payOrder(id: string, user: { id: string; role: string }) {
+export interface SimulatedCardInput {
+  cardNumber?: string;
+  cardName?: string;
+  expiry?: string;
+  cvv?: string;
+}
+
+// بوابة دفع محاكاة: أي بطاقة تُقبل، وما ينتهي بأربعة أصفار يُرفض للتوضيح
+export function simulatePayment(card?: SimulatedCardInput) {
+  if (card?.cardNumber?.trim().endsWith("0000")) {
+    return { approved: false as const };
+  }
+  const reference = `SIM-${Date.now().toString(36).toUpperCase()}-${randomUUID().slice(0, 6).toUpperCase()}`;
+  return { approved: true as const, reference };
+}
+
+export async function payOrder(
+  id: string,
+  user: { id: string; role: string },
+  card?: SimulatedCardInput,
+) {
   const order = await prisma.order.findUnique({ where: { id } });
   if (!order) throw new AppError(404, "Order not found");
   if (order.userId !== user.id && user.role !== "ADMIN") {
     throw new AppError(403, "Forbidden");
   }
 
+  const payment = simulatePayment(card);
+  if (!payment.approved) throw new AppError(402, "Payment declined by simulated gateway");
+
   // شرط الحالة داخل التحديث يمنع تأكيد الدفع مرتين حتى مع طلبين متزامنين
   const result = await prisma.order.updateMany({
     where: { id, status: "PENDING" },
-    data: { status: "PAID" },
+    data: { status: "PAID", paymentRef: payment.reference },
   });
   if (result.count === 0) throw new AppError(409, "Order cannot be paid");
 
