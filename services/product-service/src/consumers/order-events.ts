@@ -1,4 +1,4 @@
-import amqp, { Channel } from "amqplib";
+import amqp, { Channel, ChannelModel } from "amqplib";
 import { config } from "../config";
 import { prisma } from "../db";
 import { logger } from "../logger";
@@ -56,25 +56,28 @@ export async function handleOrderCancelled(event: OrderCancelledEvent) {
   }
 }
 
-async function connectWithRetry() {
-  for (;;) {
-    try {
-      return await amqp.connect(config.RABBITMQ_URL!, { timeout: 5000 });
-    } catch (err) {
-      logger.warn({ err }, "RabbitMQ not reachable; retrying in 5s");
-      await new Promise((resolve) => setTimeout(resolve, 5000));
-    }
-  }
+export interface OrderConsumersOptions {
+  url?: string;
+  exchange?: string;
+  createdQueue?: string;
+  cancelledQueue?: string;
+  retryDelayMs?: number;
+  onConnection?: (connection: ChannelModel) => void;
+  onReady?: () => void;
+  signal?: AbortSignal;
 }
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 async function consume(
   channel: Channel,
+  exchange: string,
   queue: string,
   bindingKey: string,
   handler: (data: unknown) => Promise<void>,
 ) {
   await channel.assertQueue(queue, { durable: true });
-  await channel.bindQueue(queue, "ecommerce", bindingKey);
+  await channel.bindQueue(queue, exchange, bindingKey);
 
   await channel.consume(queue, async (msg) => {
     if (!msg) return;
@@ -91,24 +94,64 @@ async function consume(
   logger.info({ queue, bindingKey }, "consumer started");
 }
 
-export async function startOrderConsumers() {
-  if (!config.RABBITMQ_URL) {
+// جلسة استهلاك واحدة تنتهي بإغلاق الاتصال (انقطاع الوسيط أو إيقافه)
+async function runSession(url: string, options: Required<Pick<OrderConsumersOptions, "exchange" | "createdQueue" | "cancelledQueue">> & OrderConsumersOptions) {
+  const connection = await amqp.connect(url, { timeout: 5000 });
+  options.onConnection?.(connection);
+
+  try {
+    connection.on("error", (err) => logger.error({ err }, "RabbitMQ connection error"));
+
+    const channel = await connection.createChannel();
+    channel.on("error", (err) => logger.error({ err }, "RabbitMQ channel error"));
+
+    await channel.assertExchange(options.exchange, "topic", { durable: true });
+    await channel.prefetch(10);
+
+    await consume(channel, options.exchange, options.createdQueue, "order.created", async (data) => {
+      await handleOrderCreated(data as OrderCreatedEvent);
+    });
+    await consume(channel, options.exchange, options.cancelledQueue, "order.cancelled", async (data) => {
+      await handleOrderCancelled(data as OrderCancelledEvent);
+    });
+
+    options.onReady?.();
+    await new Promise<void>((resolve) => connection.once("close", () => resolve()));
+  } finally {
+    await connection.close().catch(() => {});
+  }
+}
+
+// يعيد الاتصال وبناء الطوابير تلقائيًا بعد أي انقطاع، دون حاجة لإعادة تشغيل الخدمة
+export async function startOrderConsumers(options: OrderConsumersOptions = {}) {
+  const url = options.url ?? config.RABBITMQ_URL;
+  if (!url) {
     logger.warn("RABBITMQ_URL is not set; order consumers disabled");
     return;
   }
 
-  const connection = await connectWithRetry();
-  connection.on("error", (err) => logger.error({ err }, "RabbitMQ connection error"));
+  const sessionOptions = {
+    ...options,
+    url,
+    exchange: options.exchange ?? "ecommerce",
+    createdQueue: options.createdQueue ?? "product-service.order-created",
+    cancelledQueue: options.cancelledQueue ?? "product-service.order-cancelled",
+    retryDelayMs: options.retryDelayMs ?? 5000,
+  };
 
-  const channel = await connection.createChannel();
-  await channel.assertExchange("ecommerce", "topic", { durable: true });
-  await channel.prefetch(10);
+  while (!options.signal?.aborted) {
+    try {
+      await runSession(url, sessionOptions);
+      logger.warn("RabbitMQ consumer connection closed; reconnecting");
+    } catch (err) {
+      if (options.signal?.aborted) return;
+      logger.warn(
+        { err },
+        `RabbitMQ consumer session failed; retrying in ${sessionOptions.retryDelayMs}ms`,
+      );
+    }
 
-  await consume(channel, "product-service.order-created", "order.created", async (data) => {
-    await handleOrderCreated(data as OrderCreatedEvent);
-  });
-
-  await consume(channel, "product-service.order-cancelled", "order.cancelled", async (data) => {
-    await handleOrderCancelled(data as OrderCancelledEvent);
-  });
+    if (options.signal?.aborted) return;
+    await sleep(sessionOptions.retryDelayMs);
+  }
 }
