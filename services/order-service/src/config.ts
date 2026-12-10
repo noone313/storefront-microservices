@@ -9,6 +9,7 @@ const schema = z.object({
   JWT_AUDIENCE: z.string().min(1).default("ecommerce-api"),
   AUTH_JWKS_URL: z.string().min(1).default("http://127.0.0.1:3001/.well-known/jwks.json"),
   PRODUCT_SERVICE_URL: z.string().min(1).default("http://127.0.0.1:3002"),
+  PAYMENT_SERVICE_URL: z.string().min(1).default("http://127.0.0.1:3004"),
   RABBITMQ_URL: z.string().min(1).default("amqp://guest:guest@127.0.0.1:5672"),
   LOG_LEVEL: z.enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"]).default("info"),
   CORS_ORIGIN: z.string().default("*"),

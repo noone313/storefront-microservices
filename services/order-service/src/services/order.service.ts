@@ -113,28 +113,46 @@ export interface SimulatedCardInput {
   cvv?: string;
 }
 
-// بوابة دفع محاكاة: أي بطاقة تُقبل، وما ينتهي بأربعة أصفار يُرفض للتوضيح
-export function simulatePayment(card?: SimulatedCardInput) {
-  if (card?.cardNumber?.trim().endsWith("0000")) {
-    return { approved: false as const };
-  }
-  const reference = `SIM-${Date.now().toString(36).toUpperCase()}-${randomUUID().slice(0, 6).toUpperCase()}`;
-  return { approved: true as const, reference };
+interface PaymentDecision {
+  status: "APPROVED" | "DECLINED";
+  reference: string;
+}
+
+// كل قرار دفع يُطلب من خدمة الدفع المستقلة، مع تمرير توكن المستخدم
+export async function requestPayment(
+  amountCents: number,
+  orderId: string | undefined,
+  card: SimulatedCardInput | undefined,
+  authorization: string,
+): Promise<PaymentDecision> {
+  const res = await fetch(`${config.PAYMENT_SERVICE_URL}/payments`, {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization },
+    body: JSON.stringify({ amountCents, orderId, ...card }),
+  });
+  if (!res.ok) throw new AppError(502, "Payment service unavailable");
+
+  const body = (await res.json()) as { payment: PaymentDecision };
+  return body.payment;
 }
 
 export async function payOrder(
   id: string,
   user: { id: string; role: string },
-  card?: SimulatedCardInput,
+  card: SimulatedCardInput | undefined,
+  authorization: string,
 ) {
   const order = await prisma.order.findUnique({ where: { id } });
   if (!order) throw new AppError(404, "Order not found");
   if (order.userId !== user.id && user.role !== "ADMIN") {
     throw new AppError(403, "Forbidden");
   }
+  if (order.status !== "PENDING") throw new AppError(409, "Order cannot be paid");
 
-  const payment = simulatePayment(card);
-  if (!payment.approved) throw new AppError(402, "Payment declined by simulated gateway");
+  const payment = await requestPayment(order.totalCents, order.id, card, authorization);
+  if (payment.status !== "APPROVED") {
+    throw new AppError(402, "Payment declined by simulated gateway");
+  }
 
   // شرط الحالة داخل التحديث يمنع تأكيد الدفع مرتين حتى مع طلبين متزامنين
   const result = await prisma.order.updateMany({

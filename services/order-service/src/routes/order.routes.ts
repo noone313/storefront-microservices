@@ -48,7 +48,12 @@ orderRouter.get("/:id", authenticate, async (req, res, next) => {
 orderRouter.post("/:id/pay", authenticate, async (req, res, next) => {
   try {
     const card = simulatedCardSchema.parse(req.body ?? {});
-    const order = await orderService.payOrder(paramId(req.params.id), req.user!, card);
+    const order = await orderService.payOrder(
+      paramId(req.params.id),
+      req.user!,
+      card,
+      req.headers.authorization!,
+    );
     res.json({ order, payment: { simulated: true, reference: order.paymentRef } });
   } catch (err) {
     next(err);

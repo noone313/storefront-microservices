@@ -1,0 +1,11 @@
+node_modules
+dist
+.git
+.gitignore
+coverage
+*.log
+.env
+.env.*
+!.env.example
+src/**/*.test.ts
+src/test

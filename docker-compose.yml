@@ -115,6 +115,40 @@ services:
       auth-service:
         condition: service_healthy
 
+  payment-migrate:
+    build:
+      context: ./services/payment-service
+      target: build
+    image: payment-service:build
+    container_name: ecommerce-payment-migrate
+    env_file:
+      - ./services/payment-service/.env
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/payment_db?schema=public
+    command: ["npx", "prisma", "migrate", "deploy"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  payment-service:
+    build:
+      context: ./services/payment-service
+    image: payment-service:local
+    container_name: ecommerce-payment
+    env_file:
+      - ./services/payment-service/.env
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/payment_db?schema=public
+      AUTH_JWKS_URL: http://auth-service:3001/.well-known/jwks.json
+    depends_on:
+      postgres:
+        condition: service_healthy
+      payment-migrate:
+        condition: service_completed_successfully
+      auth-service:
+        condition: service_healthy
+
   order-migrate:
     build:
       context: ./services/order-service
@@ -142,6 +176,7 @@ services:
       DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/order_db?schema=public
       AUTH_JWKS_URL: http://auth-service:3001/.well-known/jwks.json
       PRODUCT_SERVICE_URL: http://product-service:3002
+      PAYMENT_SERVICE_URL: http://payment-service:3004
       RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672
     depends_on:
       postgres:
@@ -153,6 +188,8 @@ services:
       auth-service:
         condition: service_healthy
       product-service:
+        condition: service_healthy
+      payment-service:
         condition: service_healthy
 
   gateway:

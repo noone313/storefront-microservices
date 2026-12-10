@@ -53,3 +53,39 @@ const productServer = createServer((req, res) => {
 
 productServer.listen(Number(process.env.TEST_PRODUCT_PORT ?? 4002));
 productServer.unref();
+
+// خدمة دفع وهمية تحاكي بوابة الدفع أثناء الاختبار
+const paymentServer = createServer((req, res) => {
+  if (req.method === "POST" && req.url === "/payments") {
+    let raw = "";
+    req.on("data", (chunk) => {
+      raw += chunk;
+    });
+    req.on("end", () => {
+      let body: { cardNumber?: string } = {};
+      try {
+        body = raw ? (JSON.parse(raw) as { cardNumber?: string }) : {};
+      } catch {
+        body = {};
+      }
+      const declined = String(body.cardNumber ?? "").trim().endsWith("0000");
+      res.statusCode = 201;
+      res.setHeader("Content-Type", "application/json");
+      res.end(
+        JSON.stringify({
+          payment: {
+            id: "11111111-1111-4111-8111-111111111111",
+            status: declined ? "DECLINED" : "APPROVED",
+            reference: "SIM-TEST-REF",
+          },
+        }),
+      );
+    });
+    return;
+  }
+  res.statusCode = 404;
+  res.end();
+});
+
+paymentServer.listen(Number(process.env.TEST_PAYMENT_PORT ?? 4004));
+paymentServer.unref();

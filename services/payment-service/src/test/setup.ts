@@ -1,0 +1,31 @@
+import { createPublicKey, generateKeyPairSync } from "node:crypto";
+import { createServer } from "node:http";
+
+// مفتاح خاص بالاختبارات فقط، يُولّد كل تشغيل ولا يُخزَّن في الريبو
+if (!process.env.JWT_PRIVATE_KEY_BASE64) {
+  const { privateKey, publicKey } = generateKeyPairSync("rsa", {
+    modulusLength: 2048,
+    privateKeyEncoding: { type: "pkcs8", format: "pem" },
+    publicKeyEncoding: { type: "spki", format: "pem" },
+  });
+  process.env.JWT_PRIVATE_KEY_BASE64 = Buffer.from(privateKey).toString("base64");
+  process.env.JWT_PUBLIC_KEY_BASE64 = Buffer.from(publicKey).toString("base64");
+}
+
+// خدمة JWKS وهمية تحاكي خدمة الدخول أثناء الاختبار
+const pem = Buffer.from(process.env.JWT_PUBLIC_KEY_BASE64!, "base64").toString("utf8");
+const jwk = { ...createPublicKey(pem).export({ format: "jwk" }), kid: "test-key", use: "sig", alg: "RS256" };
+const jwksBody = JSON.stringify({ keys: [jwk] });
+
+const jwksServer = createServer((req, res) => {
+  if (req.url === "/.well-known/jwks.json") {
+    res.setHeader("Content-Type", "application/json");
+    res.end(jwksBody);
+    return;
+  }
+  res.statusCode = 404;
+  res.end();
+});
+
+jwksServer.listen(Number(process.env.TEST_JWKS_PORT ?? 4003));
+jwksServer.unref();

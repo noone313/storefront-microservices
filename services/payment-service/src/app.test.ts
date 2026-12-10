@@ -1,0 +1,114 @@
+import { after, before, beforeEach, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import request from "supertest";
+import { SignJWT, importPKCS8 } from "jose";
+import { app } from "./app";
+import { config } from "./config";
+import { prisma } from "./db";
+
+const userId = "11111111-1111-1111-1111-111111111111";
+let privateKeyPromise: ReturnType<typeof importPKCS8> | undefined;
+
+function privateKey() {
+  privateKeyPromise ??= importPKCS8(
+    Buffer.from(process.env.JWT_PRIVATE_KEY_BASE64!, "base64").toString("utf8"),
+    "RS256",
+  );
+  return privateKeyPromise;
+}
+
+async function token(role = "USER") {
+  return new SignJWT({ role })
+    .setProtectedHeader({ alg: "RS256", kid: "test-key" })
+    .setIssuer(config.JWT_ISSUER)
+    .setAudience(config.JWT_AUDIENCE)
+    .setSubject(userId)
+    .setIssuedAt()
+    .setExpirationTime("5m")
+    .sign(await privateKey());
+}
+
+describe("payment-service", () => {
+  before(() => {
+    assert.ok(
+      config.DATABASE_URL.includes("_test"),
+      "Refusing to run tests against a non-test database",
+    );
+  });
+
+  beforeEach(async () => {
+    await prisma.payment.deleteMany();
+  });
+
+  after(async () => {
+    await prisma.$disconnect();
+  });
+
+  it("GET /health returns ok", async () => {
+    const res = await request(app).get("/health");
+    assert.equal(res.status, 200);
+    assert.equal(res.body.service, "payment-service");
+  });
+
+  it("POST /payments requires a token", async () => {
+    const res = await request(app).post("/payments").send({ amountCents: 1000 });
+    assert.equal(res.status, 401);
+  });
+
+  it("POST /payments approves a payment and stores card last4", async () => {
+    const res = await request(app)
+      .post("/payments")
+      .set("Authorization", `Bearer ${await token()}`)
+      .send({
+        amountCents: 50000,
+        orderId: "22222222-2222-4222-8222-222222222222",
+        cardNumber: "4111111111111111",
+        cardName: "Test User",
+        expiry: "12/30",
+        cvv: "123",
+      });
+
+    assert.equal(res.status, 201);
+    assert.equal(res.body.payment.status, "APPROVED");
+    assert.match(res.body.payment.reference, /^SIM-/);
+    assert.equal(res.body.payment.cardLast4, "1111");
+    assert.equal(res.body.payment.amountCents, 50000);
+  });
+
+  it("POST /payments declines a card ending in 0000", async () => {
+    const res = await request(app)
+      .post("/payments")
+      .set("Authorization", `Bearer ${await token()}`)
+      .send({ amountCents: 50000, cardNumber: "4000000000000000" });
+
+    assert.equal(res.status, 201);
+    assert.equal(res.body.payment.status, "DECLINED");
+  });
+
+  it("POST /payments validates the amount", async () => {
+    const res = await request(app)
+      .post("/payments")
+      .set("Authorization", `Bearer ${await token()}`)
+      .send({ amountCents: -1 });
+    assert.equal(res.status, 400);
+    assert.equal(res.body.error.message, "Validation failed");
+  });
+
+  it("GET /payments/:id returns the payment and 404 for unknown ids", async () => {
+    const created = await request(app)
+      .post("/payments")
+      .set("Authorization", `Bearer ${await token()}`)
+      .send({ amountCents: 1000 });
+
+    const found = await request(app)
+      .get(`/payments/${created.body.payment.id}`)
+      .set("Authorization", `Bearer ${await token()}`);
+    assert.equal(found.status, 200);
+    assert.equal(found.body.payment.id, created.body.payment.id);
+
+    const unknown = await request(app)
+      .get("/payments/33333333-3333-4333-8333-333333333333")
+      .set("Authorization", `Bearer ${await token()}`);
+    assert.equal(unknown.status, 404);
+  });
+});

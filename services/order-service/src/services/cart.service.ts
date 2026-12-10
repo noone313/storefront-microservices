@@ -1,6 +1,6 @@
 import { prisma } from "../db";
 import { AppError } from "../errors";
-import { createOrder, fetchProduct, payOrder, simulatePayment } from "./order.service";
+import { createOrder, fetchProduct, requestPayment } from "./order.service";
 import type { SimulatedCardInput } from "./order.service";
 
 export async function listCart(userId: string) {
@@ -59,27 +59,33 @@ export async function clearCart(userId: string) {
 
 export async function checkout(
   user: { id: string; role: string },
-  card?: SimulatedCardInput,
+  card: SimulatedCardInput | undefined,
+  authorization: string,
 ) {
-  const items = await prisma.cartItem.findMany({
-    where: { userId: user.id },
-    orderBy: { updatedAt: "asc" },
-  });
-  if (items.length === 0) throw new AppError(400, "Cart is empty");
+  const cart = await listCart(user.id);
+  if (cart.items.length === 0) throw new AppError(400, "Cart is empty");
 
-  // نرفض البطاقة المرفوضة قبل إنشاء الطلب، فلا يبقى طلب بلا دفع
-  if (card?.cardNumber && !simulatePayment(card).approved) {
-    throw new AppError(402, "Payment declined by simulated gateway");
+  // قرار الدفع من خدمة الدفع أولًا، فلا يُنشأ طلب عند بطاقة مرفوضة
+  let payment;
+  if (card?.cardNumber) {
+    payment = await requestPayment(cart.totalCents, undefined, card, authorization);
+    if (payment.status !== "APPROVED") {
+      throw new AppError(402, "Payment declined by simulated gateway");
+    }
   }
 
   const order = await createOrder(
     user.id,
-    items.map((item) => ({ productId: item.productId, quantity: item.quantity })),
+    cart.items.map((item) => ({ productId: item.productId, quantity: item.quantity })),
     { clearCart: true },
   );
 
-  if (!card?.cardNumber) return { order, paid: false as const };
+  if (!payment) return { order, paid: false as const };
 
-  const paidOrder = await payOrder(order.id, user, card);
+  const paidOrder = await prisma.order.update({
+    where: { id: order.id },
+    data: { status: "PAID", paymentRef: payment.reference },
+    include: { items: true },
+  });
   return { order: paidOrder, paid: true as const };
 }

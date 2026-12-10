@@ -66,7 +66,7 @@ cartRouter.delete("/", authenticate, async (req, res, next) => {
 cartRouter.post("/checkout", authenticate, async (req, res, next) => {
   try {
     const card = simulatedCardSchema.parse(req.body ?? {});
-    res.status(201).json(await cartService.checkout(req.user!, card));
+    res.status(201).json(await cartService.checkout(req.user!, card, req.headers.authorization!));
   } catch (err) {
     next(err);
   }

@@ -24,6 +24,9 @@ jobs:
           - name: order-service
             context: ./services/order-service
             dockerfile: ./services/order-service/Dockerfile
+          - name: payment-service
+            context: ./services/payment-service
+            dockerfile: ./services/payment-service/Dockerfile
           - name: gateway
             context: ./infra/gateway
             dockerfile: ./infra/gateway/Dockerfile
