@@ -11,6 +11,7 @@
 | `auth-service` | المستخدمون والمصادقة وإصدار/تدوير التوكنات | ✅ جاهزة |
 | `product-service` | كتالوج المنتجات: عرض وإضافة وتعديل المنتجات (الإضافة والتعديل للمدير) | ✅ جاهزة |
 | `order-service` | إنشاء الطلبات وعرضها، ونشر حدث الطلب عبر RabbitMQ | ✅ جاهزة |
+| `gateway` | بوابة API موحدة (nginx) تعيد توجيه المسارات إلى الخدمات | ✅ جاهزة |
 | `order-service` | السلات والطلبات | قريبًا |
 | `payment-service` | الدفع | قريبًا |
 
@@ -18,8 +19,9 @@
 
 ```
 .
-├── docker-compose.yml        # PostgreSQL 16 (5433) + RabbitMQ (5672 / 15672)
+├── docker-compose.yml        # PostgreSQL 16 (5433) + RabbitMQ (5672 / 15672) + البوابة (8080)
 ├── infra/postgres/init/      # إنشاء قواعد الخدمات
+├── infra/gateway/            # إعداد nginx للبوابة
 └── services/
     ├── auth-service/         # Express 5 + Prisma 7
     │   ├── prisma/           # Schema + Migrations
@@ -61,6 +63,18 @@
 - Zod، Pino، Helmet، express-rate-limit
 - `node:test` + supertest
 - Docker Compose
+
+## البوابة (API Gateway)
+
+منفذ واحد أمام كل الخدمات على `http://localhost:8080`:
+
+| المسار | يذهب إلى |
+| --- | --- |
+| `/auth/*` | `auth-service` |
+| `/.well-known/jwks.json` | `auth-service` |
+| `/products*` | `product-service` |
+| `/orders*` | `order-service` |
+| `/gateway/health` | فحص صحة البوابة |
 
 ## نقاط `auth-service`
 
@@ -117,7 +131,7 @@
 docker compose up -d --build
 ```
 
-الأمر يبني الخدمات الثلاث، يطبّق ترحيلات قواعد البيانات تلقائيًا، ثم يشغّلها: المصادقة على `http://localhost:3001`، والمنتجات على `http://localhost:3002`، والطلبات على `http://localhost:3003`.
+الأمر يبني الخدمات الثلاث، يطبّق ترحيلات قواعد البيانات تلقائيًا، ثم يشغّلها مع البوابة: المصادقة على `http://localhost:3001`، والمنتجات على `http://localhost:3002`، والطلبات على `http://localhost:3003`، والبوابة الموحدة على `http://localhost:8080`.
 
 ### الخيار الثاني: تطوير مباشر بدون حاوية للخدمة
 
