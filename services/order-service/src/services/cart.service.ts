@@ -2,6 +2,7 @@ import { prisma } from "../db";
 import { AppError } from "../errors";
 import { createOrder, fetchProduct, requestPayment } from "./order.service";
 import type { SimulatedCardInput } from "./order.service";
+import { ordersPaidTotal, paymentsDeclinedTotal } from "../metrics";
 
 export async function listCart(userId: string) {
   const items = await prisma.cartItem.findMany({
@@ -70,6 +71,7 @@ export async function checkout(
   if (card?.cardNumber) {
     payment = await requestPayment(cart.totalCents, undefined, card, authorization);
     if (payment.status !== "APPROVED") {
+      paymentsDeclinedTotal.inc();
       throw new AppError(402, "Payment declined by simulated gateway");
     }
   }
@@ -87,5 +89,6 @@ export async function checkout(
     data: { status: "PAID", paymentRef: payment.reference },
     include: { items: true },
   });
+  ordersPaidTotal.inc();
   return { order: paidOrder, paid: true as const };
 }

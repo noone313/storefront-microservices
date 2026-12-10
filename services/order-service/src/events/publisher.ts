@@ -1,6 +1,7 @@
 import amqp, { ConfirmChannel } from "amqplib";
 import { config } from "../config";
 import { prisma } from "../db";
+import { outboxEventsPublishedTotal, outboxPendingEvents } from "../metrics";
 
 export interface OrderCreatedEvent {
   eventId: string;
@@ -53,13 +54,27 @@ async function publish(routingKey: string, payload: unknown) {
   await channel.waitForConfirms();
 }
 
+// الإطلاق الفوري بعد الطلب قد يتزامن مع الموزّع الدوري: النداءات المتزامنة تتشارك نفس العملية
+let inFlight: Promise<void> | undefined;
+
 // ينشر أحداث الـ outbox غير المنشورة. عند فشل الاتصال يتوقف ويترك الباقي للمحاولة القادمة
-export async function flushOutbox() {
+export function flushOutbox(): Promise<void> {
+  if (!inFlight) {
+    inFlight = flushOnce().finally(() => {
+      inFlight = undefined;
+    });
+  }
+  return inFlight;
+}
+
+async function flushOnce() {
+  const pending = () => prisma.outboxEvent.count({ where: { publishedAt: null } });
   const rows = await prisma.outboxEvent.findMany({
     where: { publishedAt: null },
     orderBy: { createdAt: "asc" },
     take: 20,
   });
+  outboxPendingEvents.set(await pending());
 
   for (const row of rows) {
     try {
@@ -75,5 +90,8 @@ export async function flushOutbox() {
       where: { id: row.id },
       data: { publishedAt: new Date() },
     });
+    outboxEventsPublishedTotal.inc();
   }
+
+  outboxPendingEvents.set(await pending());
 }

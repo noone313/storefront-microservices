@@ -9,6 +9,7 @@ import { authRouter } from "./routes/auth.routes";
 import { errorHandler, notFound } from "./middlewares/error-handler";
 import { config } from "./config";
 import { publicJwk } from "./keys";
+import { httpMetrics, metricsEndpoint } from "./metrics";
 // ---- Logger مخصص للتطبيق (على contrary لـ req.log الذي يضيفه pino-http لكل طلب) ----
 export const logger = pino({ level: config.LOG_LEVEL });
 
@@ -85,7 +86,14 @@ app.use(
 );
 
 // ============================================================
-// 4. نقاط المراقبة (Health / Readiness)
+// 4. المقاييس (Metrics)
+// ============================================================
+app.use(httpMetrics);
+// يُسحب داخليًا فقط (Prometheus)، وغير معروض عبر البوابة
+app.get("/metrics", metricsEndpoint);
+
+// ============================================================
+// 5. نقاط المراقبة (Health / Readiness)
 // ============================================================
 // Liveness: العملية شغّالة (لا تعتمد على अधاريات خارجية)
 app.get("/health", (_req: Request, res: Response) => {

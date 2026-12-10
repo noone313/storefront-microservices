@@ -1,6 +1,7 @@
 import { createClient, type RedisClientType } from "redis";
 import { config } from "./config";
 import { logger } from "./logger";
+import { cacheHitsTotal, cacheMissesTotal } from "./metrics";
 
 let client: RedisClientType | undefined;
 let connecting: Promise<void> | undefined;
@@ -39,7 +40,12 @@ export async function cacheGetJson<T>(key: string): Promise<T | undefined> {
     const c = await getClient();
     if (!c) return undefined;
     const raw = await c.get(key);
-    return raw ? (JSON.parse(raw) as T) : undefined;
+    if (raw) {
+      cacheHitsTotal.inc();
+      return JSON.parse(raw) as T;
+    }
+    cacheMissesTotal.inc();
+    return undefined;
   } catch (err) {
     logger.warn({ err, key }, "cache read failed");
     return undefined;

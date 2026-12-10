@@ -4,6 +4,12 @@ import { prisma } from "../db";
 import { AppError } from "../errors";
 import { Prisma } from "../generated/prisma/client";
 import type { OrderCancelledEvent, OrderCreatedEvent } from "../events/publisher";
+import {
+  ordersCancelledTotal,
+  ordersCreatedTotal,
+  ordersPaidTotal,
+  paymentsDeclinedTotal,
+} from "../metrics";
 
 type ItemInput = { productId: string; quantity: number };
 
@@ -42,7 +48,7 @@ export async function createOrder(
   const totalCents = lines.reduce((sum, line) => sum + line.unitPriceCents * line.quantity, 0);
 
   // الطلب والحدث في معاملة واحدة: لا طلب بلا حدث في الـ outbox ولا العكس
-  return prisma.$transaction(async (tx) => {
+  const order = await prisma.$transaction(async (tx) => {
     const order = await tx.order.create({
       data: { userId, totalCents, items: { create: lines } },
       include: { items: true },
@@ -72,6 +78,9 @@ export async function createOrder(
 
     return order;
   });
+
+  ordersCreatedTotal.inc();
+  return order;
 }
 
 export async function listOrders(
@@ -151,6 +160,7 @@ export async function payOrder(
 
   const payment = await requestPayment(order.totalCents, order.id, card, authorization);
   if (payment.status !== "APPROVED") {
+    paymentsDeclinedTotal.inc();
     throw new AppError(402, "Payment declined by simulated gateway");
   }
 
@@ -161,6 +171,7 @@ export async function payOrder(
   });
   if (result.count === 0) throw new AppError(409, "Order cannot be paid");
 
+  ordersPaidTotal.inc();
   return prisma.order.findUniqueOrThrow({ where: { id }, include: { items: true } });
 }
 
@@ -193,6 +204,9 @@ export async function cancelOrder(id: string, user: { id: string; role: string }
       data: { id: eventId, type: "order.cancelled", payload: payload as unknown as Prisma.InputJsonValue },
     });
 
+    return order;
+  }).then((order) => {
+    ordersCancelledTotal.inc();
     return order;
   });
 }

@@ -2,7 +2,7 @@
 
 متجر إلكتروني (storefront) مبني بمعمارية **Microservices** باستخدام Node.js وTypeScript. كل خدمة مستقلة بمسؤولياتها وقاعدتها، وتتواصل الخدمات فيما بينها عبر HTTP وRabbitMQ.
 
-> **الحالة الحالية:** خدمة `auth-service` جاهزة (تسجيل/دخول، JWT RS256، JWKS، Refresh Tokens مع Rotation). بقية الخدمات تُضاف تدريجيًا.
+> **الحالة الحالية:** خمس خدمات جاهزة (مصادقة، منتجات، طلبات، دفع محاكى، بوابة) مع كاش، أحداث موثوقة، مراقبة، واستمرار تكامل تلقائي.
 
 ## الخدمات
 
@@ -14,16 +14,17 @@
 | `payment-service` | بوابة دفع محاكاة مستقلة تحفظ سجل كل محاولة دفع | ✅ جاهزة (داخلية) |
 | `gateway` | بوابة API موحدة (nginx) تعيد توجيه المسارات إلى الخدمات | ✅ جاهزة |
 | `redis` | كاش قائمة المنتجات (داخلي، بلا منفذ منشور) | ✅ جاهزة |
-| `order-service` | السلات والطلبات | قريبًا |
-| `payment-service` | الدفع | قريبًا |
+| `prometheus` | جمع المقاييس من الخدمات كل 10 ثوانٍ | ✅ جاهزة |
+| `grafana` | لوحات مراقبة جاهزة تُهيّأ تلقائيًا | ✅ جاهزة |
 
 ## البنية
 
 ```
 .
-├── docker-compose.yml        # PostgreSQL 16 (5433) + RabbitMQ (5672 / 15672) + Redis (داخلي) + البوابة (8080)
+├── docker-compose.yml        # PostgreSQL 16 (5433) + RabbitMQ (5672 / 15672) + Redis (داخلي) + البوابة (8080) + Prometheus (9090) + Grafana (3000)
 ├── infra/postgres/init/      # إنشاء قواعد الخدمات
 ├── infra/gateway/            # إعداد nginx للبوابة
+├── infra/observability/      # إعداد Prometheus ولوحات Grafana
 └── services/
     ├── auth-service/         # Express 5 + Prisma 7
     │   ├── prisma/           # Schema + Migrations
@@ -70,6 +71,7 @@
 - RabbitMQ 3
 - JWT بـ **RS256** ونشر المفتاح العام عبر **JWKS**
 - Zod، Pino، Helmet، express-rate-limit
+- prom-client + Prometheus + Grafana للمراقبة
 - `node:test` + supertest
 - Docker Compose
 
@@ -87,7 +89,7 @@
 | `/cart*` | `order-service` |
 | `/gateway/health` | فحص صحة البوابة |
 
-> منافذ الخدمات الداخلية (3001–3003) غير منشورة على الجهاز، ولا يمكن الوصول إليها إلا من داخل شبكة دوكر عبر البوابة.
+> منافذ الخدمات الداخلية (3001–3004) غير منشورة على الجهاز، ولا يمكن الوصول إليها إلا من داخل شبكة دوكر عبر البوابة.
 
 ## نقاط `auth-service`
 
@@ -159,7 +161,7 @@
 ## التشغيل محليًا
 
 ### الخيار الأول: كل شيء عبر دوكر
-يتطلب وجود ملفات البيئة للخدمات الثلاث: `services/auth-service/.env` و`services/product-service/.env` و`services/order-service/.env` (انظر الخيار الثاني لإنشاء الأول، وتُنسخ الأخرى من `.env.example` مع تعديل قاعدة البيانات إذا لزم).
+يتطلب وجود ملفات البيئة للخدمات الأربع: `services/auth-service/.env` و`services/product-service/.env` و`services/order-service/.env` و`services/payment-service/.env` (انظر الخيار الثاني لإنشاء الأول، وتُنسخ الأخرى من `.env.example` مع تعديل قاعدة البيانات إذا لزم).
 
 ```bash
 docker compose up -d --build
@@ -230,11 +232,12 @@ docker compose -f docker-compose.yml -f docker-compose.images.yml up -d
 
 ## نشر الصور (GitHub Actions)
 
-سير العمل `.github/workflows/publish-images.yml` يعمل عند كل دفع إلى `main` أو يدويًا، ويبني أربع صور ويدفعها إلى سجل حاويات GitHub:
+سير العمل `.github/workflows/publish-images.yml` يعمل عند كل دفع إلى `main` أو يدويًا، ويبني خمس صور ويدفعها إلى سجل حاويات GitHub:
 
 - `ghcr.io/noone313/storefront-microservices/auth-service`
 - `ghcr.io/noone313/storefront-microservices/product-service`
 - `ghcr.io/noone313/storefront-microservices/order-service`
+- `ghcr.io/noone313/storefront-microservices/payment-service`
 - `ghcr.io/noone313/storefront-microservices/gateway`
 
 كل صورة تُوسم بـ `latest` وبوسم يحتوي مختصر رقم الكوميت، وتُستخدم ذاكرة بنّاء مشتركة لتسريع البناء. لا يحتاج السير عمل أي أسرار: يستخدم رمز GitHub التلقائي بصلاحية `packages: write`.
@@ -261,6 +264,26 @@ npm test
 - الإبطال يعتمد رقم إصدار: أي تغيير يرفع الرقم فتُهمل المفاتيح القديمة وتنتهي تلقائيًا. يحدث ذلك عند إضافة منتج أو تعديله، وعند تغيّر المخزون بسبب حدث طلب أو إلغاء.
 - تفاصيل المنتج الواحد لا تُخزَّن في الكاش، حتى يبقى التحقق من المخزون عند إنشاء الطلب دقيقًا.
 - الكاش اختياري: إن غاب أو تعطل ريديس تعمل الخدمة بلا كاش، واختبارات الخدمة تعمل بلا ريديس أصلًا.
+
+## المراقبة (Observability)
+
+كل خدمة تعرض مقاييسها على مسار `/metrics` داخلي، وPrometheus يسحبها كل عشر ثوانٍ. المسار غير مكشوف عبر البوابة.
+
+**مقاييس تقنية:** عدد الطلبات ومدة الاستجابة حسب المسار والحالة (تسمية المسار هي القالب وليست الرابط الخام)، ومقاييس العملية الافتراضية من Node.js.
+
+**مقاييس عمل:**
+- طلبات منشأة ومدفوعة وملغاة، ومدفوعات مرفوضة.
+- أحداث Outbox المنشورة والمعلّقة حاليًا.
+- أحداث الطلب التي طُبّقت على المخزون، والتكرارات المهملة.
+- إصابات وإخفاقات كاش قائمة المنتجات.
+- محاولات تسجيل الدخول حسب النتيجة.
+
+**الوصول:**
+- Grafana: `http://localhost:3000` — وصول فوري كعارض دون تسجيل دخول، ولوحة «Storefront — نظرة عامة» تُهيّأ تلقائيًا.
+- Prometheus: `http://localhost:9090`.
+- إعدادات المجلد: `infra/observability/`.
+
+الصفحات والأسرار الخاصة بلوحات الإدارة تفترض بيئة محلية؛ في الإنتاج تُوضع خلف مصادقة.
 
 ## الأمان
 

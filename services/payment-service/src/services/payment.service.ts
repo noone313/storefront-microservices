@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { prisma } from "../db";
 import { AppError } from "../errors";
+import { paymentsTotal } from "../metrics";
 
 export interface CardInput {
   cardNumber?: string;
@@ -22,6 +23,9 @@ export async function createPayment(input: CardInput & { amountCents: number; or
       reference,
       cardLast4: input.cardNumber ? input.cardNumber.trim().slice(-4) : null,
     },
+  }).then((payment) => {
+    paymentsTotal.inc({ status: payment.status });
+    return payment;
   });
 }
 

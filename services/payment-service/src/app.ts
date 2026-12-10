@@ -8,6 +8,7 @@ import { paymentRouter } from "./routes/payment.routes";
 import { errorHandler, notFound } from "./middlewares/error-handler";
 import { config } from "./config";
 import { logger } from "./logger";
+import { httpMetrics, metricsEndpoint } from "./metrics";
 
 function generateRequestId(req: Request): string {
   const incoming = req.headers["x-request-id"];
@@ -63,6 +64,10 @@ app.use(
     },
   }),
 );
+
+app.use(httpMetrics);
+// يُسحب داخليًا فقط (Prometheus)، وغير معروض عبر البوابة
+app.get("/metrics", metricsEndpoint);
 
 app.get("/health", (_req: Request, res: Response) => {
   res.json({

@@ -4,6 +4,7 @@ import { signAccessToken } from "../tokens";
 import { AppError } from "../errors";
 import { issueRefreshToken } from "./refresh-token.service";
 import { config } from "../config";
+import { authLoginsTotal } from "../metrics";
 
 const BCRYPT_COST = 12;
 // hash وهمي حتى يتساوى زمن الرد سواء الإيميل موجود أو لا
@@ -31,9 +32,11 @@ export async function login(email: string, password: string) {
   const valid = await bcrypt.compare(password, user?.passwordHash ?? DUMMY_HASH);
 
   if (!user || !valid) {
+    authLoginsTotal.inc({ result: "failure" });
     throw new AppError(401, "Invalid email or password");
   }
 
+  authLoginsTotal.inc({ result: "success" });
   const accessToken = signAccessToken(user);
   const refreshToken = await issueRefreshToken(user.id);
 

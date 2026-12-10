@@ -4,6 +4,10 @@ import { prisma } from "../db";
 import { logger } from "../logger";
 import { applyOrderCancelled, applyOrderCreated } from "../services/product.service";
 import { invalidateProductsCache } from "../cache";
+import {
+  duplicateEventsIgnoredTotal,
+  orderEventsProcessedTotal,
+} from "../metrics";
 
 export interface OrderCreatedEvent {
   eventId: string;
@@ -29,11 +33,13 @@ export async function handleOrderCreated(event: OrderCreatedEvent) {
       return applyOrderCreated(event.items ?? [], tx);
     });
     await invalidateProductsCache();
+    orderEventsProcessedTotal.inc({ event: "order.created" });
     if (skipped.length > 0) {
       logger.warn({ orderId: event.orderId, skipped }, "insufficient stock for some items");
     }
   } catch (err) {
     if (isDuplicateEvent(err)) {
+      duplicateEventsIgnoredTotal.inc();
       logger.info({ eventId: event.eventId }, "duplicate order.created ignored");
       return;
     }
@@ -50,8 +56,10 @@ export async function handleOrderCancelled(event: OrderCancelledEvent) {
       await applyOrderCancelled(event.items ?? [], tx);
     });
     await invalidateProductsCache();
+    orderEventsProcessedTotal.inc({ event: "order.cancelled" });
   } catch (err) {
     if (isDuplicateEvent(err)) {
+      duplicateEventsIgnoredTotal.inc();
       logger.info({ eventId: event.eventId }, "duplicate order.cancelled ignored");
       return;
     }
