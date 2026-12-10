@@ -36,6 +36,7 @@ const stubProduct = {
   name: "Stub Product",
   priceCents: 25000,
   currency: "USD",
+  stock: 5,
   active: true,
 };
 

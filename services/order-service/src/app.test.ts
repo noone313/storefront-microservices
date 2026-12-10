@@ -89,6 +89,14 @@ describe("order-service", () => {
     assert.equal(res.body.order.totalCents, 125000);
   });
 
+  it("POST /orders rejects an order that exceeds available stock with 409", async () => {
+    const token = await signToken("USER");
+    const res = await createOrderWith(token, [{ productId: PRODUCT_ID, quantity: 6 }]);
+    assert.equal(res.status, 409);
+    assert.equal(res.body.error.message, "Insufficient stock");
+    assert.equal(await prisma.order.count(), 0);
+  });
+
   it("POST /orders rejects an unknown product with 400", async () => {
     const token = await signToken("USER");
     const res = await createOrderWith(token, [

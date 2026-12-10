@@ -4,11 +4,13 @@ import { AppError } from "../errors";
 
 type ItemInput = { productId: string; quantity: number };
 
-async function fetchProductPrice(productId: string) {
+async function fetchProduct(productId: string) {
   const res = await fetch(`${config.PRODUCT_SERVICE_URL}/products/${productId}`);
   if (res.status === 404) throw new AppError(400, "Invalid product in order");
   if (!res.ok) throw new AppError(502, "Product service unavailable");
-  const body = (await res.json()) as { product: { id: string; priceCents: number } };
+  const body = (await res.json()) as {
+    product: { id: string; priceCents: number; stock: number };
+  };
   return body.product;
 }
 
@@ -23,7 +25,9 @@ export async function createOrder(userId: string, items: ItemInput[]) {
 
   const lines = await Promise.all(
     [...aggregated.entries()].map(async ([productId, quantity]) => {
-      const product = await fetchProductPrice(productId);
+      const product = await fetchProduct(productId);
+      // تحقق وقائي؛ الضمان النهائي يبقى في الخصم الذري عند وصول حدث الطلب
+      if (product.stock < quantity) throw new AppError(409, "Insufficient stock");
       return { productId, quantity, unitPriceCents: product.priceCents };
     }),
   );
