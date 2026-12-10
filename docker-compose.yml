@@ -31,6 +31,18 @@ services:
       timeout: 5s
       retries: 5
 
+  redis:
+    image: redis:7-alpine
+    container_name: ecommerce-redis
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
   # خطوة مؤقتة تطبّق ترحيلات قاعدة البيانات قبل إقلاع الخدمة
   auth-migrate:
     build:
@@ -90,10 +102,13 @@ services:
       DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/product_db?schema=public
       AUTH_JWKS_URL: http://auth-service:3001/.well-known/jwks.json
       RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672
+      REDIS_URL: redis://redis:6379
     depends_on:
       postgres:
         condition: service_healthy
       rabbitmq:
+        condition: service_healthy
+      redis:
         condition: service_healthy
       product-migrate:
         condition: service_completed_successfully
@@ -162,3 +177,4 @@ services:
 
 volumes:
   postgres_data:
+  redis_data:

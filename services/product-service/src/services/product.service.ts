@@ -1,10 +1,26 @@
 import { prisma } from "../db";
 import { AppError } from "../errors";
-import { Prisma } from "../generated/prisma/client";
+import { Prisma, type Product } from "../generated/prisma/client";
+import {
+  cacheGetJson,
+  cacheSetJson,
+  invalidateProductsCache,
+  productsListVersion,
+} from "../cache";
+
+const LIST_CACHE_TTL_SECONDS = 15;
 
 type Db = Prisma.TransactionClient | typeof prisma;
 
 export async function listActive(filters: { limit?: number; offset?: number; q?: string } = {}) {
+  const limit = filters.limit ?? 20;
+  const offset = filters.offset ?? 0;
+  const version = await productsListVersion();
+  const cacheKey = `products:list:${version}:${limit}:${offset}:${filters.q ?? ""}`;
+
+  const cached = await cacheGetJson<{ products: Product[]; total: number }>(cacheKey);
+  if (cached) return cached;
+
   const where = {
     active: true,
     ...(filters.q ? { name: { contains: filters.q, mode: "insensitive" as const } } : {}),
@@ -14,13 +30,15 @@ export async function listActive(filters: { limit?: number; offset?: number; q?:
     prisma.product.findMany({
       where,
       orderBy: { createdAt: "asc" },
-      take: filters.limit ?? 20,
-      skip: filters.offset ?? 0,
+      take: limit,
+      skip: offset,
     }),
     prisma.product.count({ where }),
   ]);
 
-  return { products, total };
+  const result = { products, total };
+  await cacheSetJson(cacheKey, result, LIST_CACHE_TTL_SECONDS);
+  return result;
 }
 
 export async function getActiveById(id: string) {
@@ -29,7 +47,7 @@ export async function getActiveById(id: string) {
   return product;
 }
 
-export function create(data: {
+export async function create(data: {
   name: string;
   description?: string;
   priceCents: number;
@@ -37,7 +55,9 @@ export function create(data: {
   stock?: number;
   active?: boolean;
 }) {
-  return prisma.product.create({ data });
+  const product = await prisma.product.create({ data });
+  await invalidateProductsCache();
+  return product;
 }
 
 export async function update(
@@ -53,7 +73,9 @@ export async function update(
 ) {
   const existing = await prisma.product.findUnique({ where: { id } });
   if (!existing) throw new AppError(404, "Product not found");
-  return prisma.product.update({ where: { id }, data });
+  const product = await prisma.product.update({ where: { id }, data });
+  await invalidateProductsCache();
+  return product;
 }
 
 // خصم المخزون عند وصول حدث طلب جديد. يرجع معرّفات المنتجات التي لم يتوفر لها مخزون

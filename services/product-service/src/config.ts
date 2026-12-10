@@ -9,6 +9,7 @@ const schema = z.object({
   JWT_AUDIENCE: z.string().min(1).default("ecommerce-api"),
   AUTH_JWKS_URL: z.string().min(1).default("http://127.0.0.1:3001/.well-known/jwks.json"),
   RABBITMQ_URL: z.string().min(1).optional(),
+  REDIS_URL: z.string().min(1).optional(),
   LOG_LEVEL: z.enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"]).default("info"),
   CORS_ORIGIN: z.string().default("*"),
   BODY_LIMIT: z.string().default("10kb"),
