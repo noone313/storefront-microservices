@@ -65,3 +65,19 @@ export async function payOrder(id: string, user: { id: string; role: string }) {
 
   return prisma.order.findUniqueOrThrow({ where: { id }, include: { items: true } });
 }
+
+export async function cancelOrder(id: string, user: { id: string; role: string }) {
+  const order = await prisma.order.findUnique({ where: { id } });
+  if (!order) throw new AppError(404, "Order not found");
+  if (order.userId !== user.id && user.role !== "ADMIN") {
+    throw new AppError(403, "Forbidden");
+  }
+
+  const result = await prisma.order.updateMany({
+    where: { id, status: "PENDING" },
+    data: { status: "CANCELLED" },
+  });
+  if (result.count === 0) throw new AppError(409, "Order cannot be cancelled");
+
+  return prisma.order.findUniqueOrThrow({ where: { id }, include: { items: true } });
+}

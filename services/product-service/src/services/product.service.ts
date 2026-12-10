@@ -55,3 +55,13 @@ export async function applyOrderCreated(
   }
   return skipped;
 }
+
+// إرجاع المخزون عند إلغاء الطلب (حدث تعويضي)
+export async function applyOrderCancelled(items: { productId: string; quantity: number }[]) {
+  for (const item of items) {
+    await prisma.product.updateMany({
+      where: { id: item.productId },
+      data: { stock: { increment: item.quantity } },
+    });
+  }
+}

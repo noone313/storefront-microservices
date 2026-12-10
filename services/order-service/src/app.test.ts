@@ -193,6 +193,51 @@ describe("order-service", () => {
     assert.equal(anonymous.status, 401);
   });
 
+  it("POST /orders/:id/cancel cancels a PENDING order, then blocks repeat and payment", async () => {
+    const token = await signToken("USER");
+    const created = await createOrderWith(token, [{ productId: PRODUCT_ID, quantity: 1 }]);
+    const id = created.body.order.id;
+
+    const cancelled = await request(app)
+      .post(`/orders/${id}/cancel`)
+      .set("Authorization", `Bearer ${token}`);
+    assert.equal(cancelled.status, 200);
+    assert.equal(cancelled.body.order.status, "CANCELLED");
+
+    const again = await request(app)
+      .post(`/orders/${id}/cancel`)
+      .set("Authorization", `Bearer ${token}`);
+    assert.equal(again.status, 409);
+
+    const pay = await request(app)
+      .post(`/orders/${id}/pay`)
+      .set("Authorization", `Bearer ${token}`);
+    assert.equal(pay.status, 409);
+  });
+
+  it("POST /orders/:id/cancel enforces ownership and existence", async () => {
+    const token = await signToken("USER");
+    const created = await createOrderWith(token, [{ productId: PRODUCT_ID, quantity: 1 }]);
+    const id = created.body.order.id;
+
+    const otherToken = await signToken("USER", OTHER_USER_ID);
+    const other = await request(app)
+      .post(`/orders/${id}/cancel`)
+      .set("Authorization", `Bearer ${otherToken}`);
+    assert.equal(other.status, 403);
+
+    const adminToken = await signToken("ADMIN", OTHER_USER_ID);
+    const admin = await request(app)
+      .post(`/orders/${id}/cancel`)
+      .set("Authorization", `Bearer ${adminToken}`);
+    assert.equal(admin.status, 200);
+
+    const unknown = await request(app)
+      .post("/orders/44444444-4444-4444-8444-444444444444/cancel")
+      .set("Authorization", `Bearer ${token}`);
+    assert.equal(unknown.status, 404);
+  });
+
   it("rejects a garbage token", async () => {
     const res = await request(app)
       .post("/orders")

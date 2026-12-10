@@ -2,7 +2,7 @@ import { Router } from "express";
 import { createOrderSchema } from "../schemas/order.schema";
 import * as orderService from "../services/order.service";
 import { authenticate } from "../middlewares/authenticate";
-import { publishOrderCreated } from "../events/publisher";
+import { publishOrderCancelled, publishOrderCreated } from "../events/publisher";
 import { logger } from "../logger";
 
 export const orderRouter = Router();
@@ -47,6 +47,25 @@ orderRouter.get("/:id", authenticate, async (req, res, next) => {
 orderRouter.post("/:id/pay", authenticate, async (req, res, next) => {
   try {
     res.json({ order: await orderService.payOrder(paramId(req.params.id), req.user!) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+orderRouter.post("/:id/cancel", authenticate, async (req, res, next) => {
+  try {
+    const order = await orderService.cancelOrder(paramId(req.params.id), req.user!);
+
+    // حدث تعويضي: خدمة المنتجات تعيد الكمية إلى المخزون
+    await publishOrderCancelled({
+      event: "order.cancelled",
+      orderId: order.id,
+      userId: order.userId,
+      items: order.items.map((i) => ({ productId: i.productId, quantity: i.quantity })),
+      occurredAt: new Date().toISOString(),
+    }).catch((err) => logger.warn({ err, orderId: order.id }, "failed to publish order.cancelled"));
+
+    res.json({ order });
   } catch (err) {
     next(err);
   }

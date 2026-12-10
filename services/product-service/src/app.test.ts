@@ -5,7 +5,7 @@ import { SignJWT, importPKCS8 } from "jose";
 import { app } from "./app";
 import { config } from "./config";
 import { prisma } from "./db";
-import { applyOrderCreated } from "./services/product.service";
+import { applyOrderCancelled, applyOrderCreated } from "./services/product.service";
 
 const userId = "11111111-1111-1111-1111-111111111111";
 let privateKeyPromise: ReturnType<typeof importPKCS8> | undefined;
@@ -224,6 +224,16 @@ describe("product-service", () => {
     const afterSecond = await prisma.product.findUniqueOrThrow({ where: { id: product.id } });
     assert.equal(afterSecond.stock, 1);
     assert.deepEqual(insufficient, [product.id]);
+  });
+
+  it("applyOrderCancelled restores stock", async () => {
+    const product = await prisma.product.create({
+      data: { name: "Stocked", priceCents: 1000, stock: 3 },
+    });
+
+    await applyOrderCancelled([{ productId: product.id, quantity: 2 }]);
+    const row = await prisma.product.findUniqueOrThrow({ where: { id: product.id } });
+    assert.equal(row.stock, 5);
   });
 
   it("rejects a garbage token", async () => {

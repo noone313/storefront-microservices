@@ -11,6 +11,14 @@ export interface OrderCreatedEvent {
   occurredAt: string;
 }
 
+export interface OrderCancelledEvent {
+  event: "order.cancelled";
+  orderId: string;
+  userId: string;
+  items: { productId: string; quantity: number }[];
+  occurredAt: string;
+}
+
 let channelPromise: Promise<ConfirmChannel> | undefined;
 
 function getChannel(): Promise<ConfirmChannel> {
@@ -35,11 +43,19 @@ function getChannel(): Promise<ConfirmChannel> {
   return channelPromise;
 }
 
-export async function publishOrderCreated(event: OrderCreatedEvent) {
+async function publish(routingKey: string, event: object) {
   const channel = await getChannel();
-  channel.publish("ecommerce", "order.created", Buffer.from(JSON.stringify(event)), {
+  channel.publish("ecommerce", routingKey, Buffer.from(JSON.stringify(event)), {
     persistent: true,
     contentType: "application/json",
   });
   await channel.waitForConfirms();
+}
+
+export function publishOrderCreated(event: OrderCreatedEvent) {
+  return publish("order.created", event);
+}
+
+export function publishOrderCancelled(event: OrderCancelledEvent) {
+  return publish("order.cancelled", event);
 }
