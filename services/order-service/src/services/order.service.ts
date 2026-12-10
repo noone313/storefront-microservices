@@ -48,3 +48,20 @@ export async function getOrder(id: string, user: { id: string; role: string }) {
   }
   return order;
 }
+
+export async function payOrder(id: string, user: { id: string; role: string }) {
+  const order = await prisma.order.findUnique({ where: { id } });
+  if (!order) throw new AppError(404, "Order not found");
+  if (order.userId !== user.id && user.role !== "ADMIN") {
+    throw new AppError(403, "Forbidden");
+  }
+
+  // شرط الحالة داخل التحديث يمنع تأكيد الدفع مرتين حتى مع طلبين متزامنين
+  const result = await prisma.order.updateMany({
+    where: { id, status: "PENDING" },
+    data: { status: "PAID" },
+  });
+  if (result.count === 0) throw new AppError(409, "Order cannot be paid");
+
+  return prisma.order.findUniqueOrThrow({ where: { id }, include: { items: true } });
+}

@@ -43,3 +43,11 @@ orderRouter.get("/:id", authenticate, async (req, res, next) => {
     next(err);
   }
 });
+
+orderRouter.post("/:id/pay", authenticate, async (req, res, next) => {
+  try {
+    res.json({ order: await orderService.payOrder(paramId(req.params.id), req.user!) });
+  } catch (err) {
+    next(err);
+  }
+});

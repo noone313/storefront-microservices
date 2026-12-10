@@ -92,7 +92,10 @@
 | --- | --- | --- |
 | `POST` | `/orders` | Bearer Token (أي مستخدم) |
 | `GET` | `/orders/:id` | Bearer Token (صاحب الطلب أو `ADMIN`) |
+| `POST` | `/orders/:id/pay` | Bearer Token (صاحب الطلب أو `ADMIN`) |
 | `GET` | `/health`, `/ready` | عام |
+
+حالات الطلب: `PENDING` بانتظار الدفع، و`PAID` مدفوع، و`CANCELLED` محجوزة للاستخدام اللاحق. تأكيد الدفع هنا محاكاة بدون بوابة دفع حقيقية، والدفع مرة واحدة فقط من حالة `PENDING` وإلا يُرفض بخطأ 409.
 
 ## الأحداث (RabbitMQ)
 

@@ -8,11 +8,17 @@ datasource db {
   provider = "postgresql"
 }
 
+enum OrderStatus {
+  PENDING
+  PAID
+  CANCELLED
+}
+
 model Order {
   id         String      @id @default(uuid())
   userId     String      @map("user_id")
   totalCents Int         @map("total_cents")
-  status     String      @default("PENDING")
+  status     OrderStatus @default(PENDING)
   createdAt  DateTime    @default(now()) @map("created_at")
   items      OrderItem[]
 

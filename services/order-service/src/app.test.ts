@@ -145,6 +145,54 @@ describe("order-service", () => {
     assert.equal(res.status, 404);
   });
 
+  it("POST /orders/:id/pay confirms payment once, then rejects with 409", async () => {
+    const token = await signToken("USER");
+    const created = await createOrderWith(token, [{ productId: PRODUCT_ID, quantity: 1 }]);
+    const id = created.body.order.id;
+
+    const paid = await request(app)
+      .post(`/orders/${id}/pay`)
+      .set("Authorization", `Bearer ${token}`);
+    assert.equal(paid.status, 200);
+    assert.equal(paid.body.order.status, "PAID");
+
+    const again = await request(app)
+      .post(`/orders/${id}/pay`)
+      .set("Authorization", `Bearer ${token}`);
+    assert.equal(again.status, 409);
+
+    const fetched = await request(app)
+      .get(`/orders/${id}`)
+      .set("Authorization", `Bearer ${token}`);
+    assert.equal(fetched.body.order.status, "PAID");
+  });
+
+  it("POST /orders/:id/pay enforces ownership and existence", async () => {
+    const token = await signToken("USER");
+    const created = await createOrderWith(token, [{ productId: PRODUCT_ID, quantity: 1 }]);
+    const id = created.body.order.id;
+
+    const otherToken = await signToken("USER", OTHER_USER_ID);
+    const other = await request(app)
+      .post(`/orders/${id}/pay`)
+      .set("Authorization", `Bearer ${otherToken}`);
+    assert.equal(other.status, 403);
+
+    const adminToken = await signToken("ADMIN", OTHER_USER_ID);
+    const admin = await request(app)
+      .post(`/orders/${id}/pay`)
+      .set("Authorization", `Bearer ${adminToken}`);
+    assert.equal(admin.status, 200);
+
+    const unknown = await request(app)
+      .post("/orders/33333333-3333-4333-8333-333333333333/pay")
+      .set("Authorization", `Bearer ${token}`);
+    assert.equal(unknown.status, 404);
+
+    const anonymous = await request(app).post(`/orders/${id}/pay`);
+    assert.equal(anonymous.status, 401);
+  });
+
   it("rejects a garbage token", async () => {
     const res = await request(app)
       .post("/orders")
