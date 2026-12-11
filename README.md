@@ -337,22 +337,28 @@ npm test
 
 الصفحات والأسرار الخاصة بلوحات الإدارة تفترض بيئة محلية؛ في الإنتاج تُوضع خلف مصادقة.
 
-## التتبع الموزع (OpenTelemetry) — المرحلة الأولى
+## التتبع الموزع (OpenTelemetry)
 
 ```
-الخدمات (SDK) → OTel Collector (OTLP 4318) → Tempo → Grafana
+العميل → Gateway (nginx + OTel) → الخدمات (SDK) → OTel Collector → Tempo → Grafana
 ```
 
 - SDK في الخدمات الأربع يبدأ قبل تحميل Express، ويشمل تلقائيًا: HTTP خادمًا وعميلًا، ميدلوير Express، استعلامات PostgreSQL عبر سائق Prisma، ورسائل RabbitMQ ناشرًا ومستهلكًا، وRedis.
-- سياق W3C `traceparent` ينتقل بين الخدمات عبر HTTP، والبوابة (nginx) تمرّره كما هو عبر `traceparent`/`tracestate` دون توليد span بعد (هذه المرحلة الثانية).
-- العينة 100% في التطوير عبر `OTEL_TRACES_SAMPLER=parentbased_always_on` وقابلة للضبط في الإنتاج بمتغيرات `OTEL_TRACES_SAMPLER`.
+- **البوابة** صورة nginx الرسمية مع وحدة `ngx_otel_module`: تُنشئ span خادمًا لكل طلب، وتستخرج `traceparent` الوارد وتحقن سياقها في طلبات الخدمات (`otel_trace_context propagate`)، والقيمة غير الصالحة تُتجاهل ويُبدأ تتبع جديد. لا تُضاف رؤوس `traceparent` يدويًا حتى لا تلغي حقن الوحدة.
+- العينة 100% في التطوير عبر `OTEL_TRACES_SAMPLER=parentbased_always_on` وقابلة للضبط في الإنتاج.
 - Collector وTempo **داخليان فقط** بلا منافذ منشورة؛ Grafana تقرأ Tempo عبر مصدر بيانات مُهيّأ تلقائيًا.
 - لا تُسجَّل أجسام الطلبات/الردود ولا رؤوس المصادقة. استعلامات SQL تظهر بمعاملاتها المرقّمة (`$1`) دون القيم، ورابط الوسيط تُقنّع كلمة سره.
 - رسائل RabbitMQ تحمل السياق، فتظهر `CONSUMER` spans ضمن نفس الـ Trace بجانب ناشرها.
 
-**التحقق الحي:** عملية شراء واحدة أنتجت Trace واحدًا يضم 139 span عبر أربع خدمات (order، product، payment، auth عبر JWKS)، مع spans لاستعلامات الصفوف والرسائل. البحث عن Trace ID متاح: `http://tempo:3200` داخليًا، أو عبر Grafana ← Explore ← Tempo.
+**التحقق الحي (المرحلتان 1 و2):**
+- رحلة كاملة من البوابة — دخول، ثم إضافة سلة، ثم شراء — أنتجت Trace واحدًا: `gateway` ثلاثة spans (`/auth/login`، `/cart/items`، `/cart/checkout`)، وauth/order/product/payment تحته (لاحظ رقم الطلب في الحالة المذكورة).
+- سكربت اختبار البوابة يغطي أربع حالات: `traceparent` صالح، غائب، غير صالح، وفشل توجيه 404:
 
-**المتبقي في المراحل التالية:** span للبوابة نفسها، مراجعة سياق الرسائل المعاد تسليمها وDLQ، ربط `trace_id` بسجلات Pino، ولوحة رحلة الطلب والانتقال من Trace إلى Logs.
+```bash
+node scripts/verify-gateway-tracing.mjs   # يتطلب الحزمة قيد التشغيل
+```
+
+**المتبقي في المراحل التالية:** مراجعة سياق الرسائل المعاد تسليمها وDLQ (روابط Spans)، ربط `trace_id` بسجلات Pino، ولوحة رحلة الطلب والانتقال من Trace إلى Logs.
 
 ## الأمان
 

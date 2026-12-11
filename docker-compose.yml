@@ -226,6 +226,8 @@ services:
         condition: service_healthy
       order-service:
         condition: service_healthy
+      otel-collector:
+        condition: service_started
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1/gateway/health"]
       interval: 15s
