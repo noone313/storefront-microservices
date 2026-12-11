@@ -6,8 +6,16 @@ import { SignJWT, importPKCS8 } from "jose";
 import { app } from "./app";
 import { config } from "./config";
 import { prisma } from "./db";
-import { applyOrderCancelled, applyOrderCreated } from "./services/product.service";
-import { handleOrderCancelled, handleOrderCreated } from "./consumers/order-events";
+import {
+  confirmForOrder,
+  releaseForOrder,
+  reserveForOrder,
+} from "./services/product.service";
+import {
+  handleOrderCancelled,
+  handleOrderCreated,
+  handleOrderPaid,
+} from "./consumers/order-events";
 
 const userId = "11111111-1111-1111-1111-111111111111";
 let privateKeyPromise: ReturnType<typeof importPKCS8> | undefined;
@@ -48,6 +56,7 @@ describe("product-service", () => {
   });
 
   beforeEach(async () => {
+    await prisma.stockReservation.deleteMany();
     await prisma.processedEvent.deleteMany();
     await prisma.product.deleteMany();
   });
@@ -234,33 +243,88 @@ describe("product-service", () => {
     assert.equal(unknown.status, 404);
   });
 
-  it("applyOrderCreated decrements stock and skips insufficient stock", async () => {
+  it("reserveForOrder decrements stock, records reservations, and skips insufficient stock", async () => {
     const product = await prisma.product.create({
       data: { name: "Stocked", priceCents: 1000, stock: 5 },
     });
 
-    const skipped = await applyOrderCreated([{ productId: product.id, quantity: 2 }]);
+    const skipped = await reserveForOrder(randomUUID(), [
+      { productId: product.id, quantity: 2 },
+    ]);
     assert.deepEqual(skipped, []);
     const afterFirst = await prisma.product.findUniqueOrThrow({ where: { id: product.id } });
     assert.equal(afterFirst.stock, 3);
+    const reservation = await prisma.stockReservation.findFirstOrThrow({
+      where: { productId: product.id },
+    });
+    assert.equal(reservation.quantity, 2);
+    assert.equal(reservation.status, "RESERVED");
 
-    const insufficient = await applyOrderCreated([
+    const orderId = randomUUID();
+    const missingProductId = randomUUID();
+    const insufficient = await reserveForOrder(orderId, [
       { productId: product.id, quantity: 2 },
-      { productId: product.id, quantity: 99 },
+      { productId: missingProductId, quantity: 1 },
     ]);
     const afterSecond = await prisma.product.findUniqueOrThrow({ where: { id: product.id } });
     assert.equal(afterSecond.stock, 1);
-    assert.deepEqual(insufficient, [product.id]);
+    assert.deepEqual(insufficient, [missingProductId]);
   });
 
-  it("applyOrderCancelled restores stock", async () => {
+  it("releaseForOrder restores only reserved stock and only once", async () => {
     const product = await prisma.product.create({
       data: { name: "Stocked", priceCents: 1000, stock: 3 },
     });
+    const orderId = randomUUID();
+    await reserveForOrder(orderId, [{ productId: product.id, quantity: 2 }]);
 
-    await applyOrderCancelled([{ productId: product.id, quantity: 2 }]);
+    await releaseForOrder(orderId);
+    let row = await prisma.product.findUniqueOrThrow({ where: { id: product.id } });
+    assert.equal(row.stock, 3);
+    const released = await prisma.stockReservation.findFirstOrThrow({ where: { orderId } });
+    assert.equal(released.status, "RELEASED");
+
+    // إلغاء مكرر (بمعرّف حدث مختلف) لا يعيد كمية ثانية
+    await releaseForOrder(orderId);
+    row = await prisma.product.findUniqueOrThrow({ where: { id: product.id } });
+    assert.equal(row.stock, 3);
+  });
+
+  it("cancelling an order whose reservation was skipped never inflates stock", async () => {
+    const product = await prisma.product.create({
+      data: { name: "Scarce", priceCents: 1000, stock: 1 },
+    });
+    const orderId = randomUUID();
+    const skipped = await reserveForOrder(orderId, [
+      { productId: product.id, quantity: 2 },
+    ]);
+    assert.deepEqual(skipped, [product.id]);
+    assert.equal(await prisma.stockReservation.count({ where: { orderId } }), 0);
+
+    await releaseForOrder(orderId);
     const row = await prisma.product.findUniqueOrThrow({ where: { id: product.id } });
-    assert.equal(row.stock, 5);
+    assert.equal(row.stock, 1);
+  });
+
+  it("confirmed reservations keep the stock deducted", async () => {
+    const product = await prisma.product.create({
+      data: { name: "Paid", priceCents: 1000, stock: 5 },
+    });
+    const paidOrder = randomUUID();
+    await reserveForOrder(paidOrder, [{ productId: product.id, quantity: 2 }], "CONFIRMED");
+
+    const pendingOrder = randomUUID();
+    await reserveForOrder(pendingOrder, [{ productId: product.id, quantity: 1 }]);
+    const paidEvent = { eventId: randomUUID(), orderId: pendingOrder };
+    await handleOrderPaid(paidEvent);
+
+    const statuses = await prisma.stockReservation.findMany({ orderBy: { orderId: "asc" } });
+    assert.ok(statuses.every((r) => r.status === "CONFIRMED"));
+
+    await releaseForOrder(paidOrder);
+    await releaseForOrder(pendingOrder);
+    const row = await prisma.product.findUniqueOrThrow({ where: { id: product.id } });
+    assert.equal(row.stock, 2);
   });
 
   it("consumers are idempotent per eventId", async () => {
@@ -289,6 +353,10 @@ describe("product-service", () => {
 
     row = await prisma.product.findUniqueOrThrow({ where: { id: product.id } });
     assert.equal(row.stock, 5);
+    const reservation = await prisma.stockReservation.findFirstOrThrow({
+      where: { orderId: created.orderId },
+    });
+    assert.equal(reservation.status, "RELEASED");
   });
 
   it("rejects a garbage token", async () => {

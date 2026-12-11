@@ -54,6 +54,7 @@ orderRouter.post("/:id/pay", authenticate, async (req, res, next) => {
       card,
       req.headers.authorization!,
     );
+    triggerOutboxFlush();
     res.json({ order, payment: { simulated: true, reference: order.paymentRef } });
   } catch (err) {
     next(err);

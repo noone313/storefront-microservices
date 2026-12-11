@@ -9,6 +9,12 @@ import {
 import * as cartService from "../services/cart.service";
 import { authenticate } from "../middlewares/authenticate";
 import { AppError } from "../errors";
+import { flushOutbox } from "../events/publisher";
+import { logger } from "../logger";
+
+function triggerOutboxFlush() {
+  void flushOutbox().catch((err) => logger.warn({ err }, "outbox flush failed"));
+}
 
 export const cartRouter = Router();
 
@@ -77,16 +83,14 @@ cartRouter.delete("/", authenticate, async (req, res, next) => {
 cartRouter.post("/checkout", authenticate, async (req, res, next) => {
   try {
     const card = simulatedCardSchema.parse(req.body ?? {});
-    res
-      .status(201)
-      .json(
-        await cartService.checkout(
-          req.user!,
-          card,
-          req.headers.authorization!,
-          idempotencyKey(req),
-        ),
-      );
+    const result = await cartService.checkout(
+      req.user!,
+      card,
+      req.headers.authorization!,
+      idempotencyKey(req),
+    );
+    triggerOutboxFlush();
+    res.status(201).json(result);
   } catch (err) {
     next(err);
   }

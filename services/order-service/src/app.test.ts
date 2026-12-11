@@ -332,7 +332,7 @@ describe("order-service", () => {
     assert.match(paid.body.payment.reference, /^SIM-/);
   });
 
-  it("POST /orders/:id/pay confirms payment once, then rejects with 409", async () => {
+  it("POST /orders/:id/pay is idempotent after success", async () => {
     const token = await signToken("USER");
     const created = await createOrderWith(token, [{ productId: PRODUCT_ID, quantity: 1 }]);
     const id = created.body.order.id;
@@ -346,12 +346,38 @@ describe("order-service", () => {
     const again = await request(app)
       .post(`/orders/${id}/pay`)
       .set("Authorization", `Bearer ${token}`);
-    assert.equal(again.status, 409);
+    assert.equal(again.status, 200);
+    assert.equal(again.body.order.id, id);
+    assert.equal(again.body.order.paymentRef, paid.body.order.paymentRef);
+    assert.equal(
+      await prisma.outboxEvent.count({ where: { type: "order.paid" } }),
+      1,
+    );
 
     const fetched = await request(app)
       .get(`/orders/${id}`)
       .set("Authorization", `Bearer ${token}`);
     assert.equal(fetched.body.order.status, "PAID");
+  });
+
+  it("concurrent payment attempts on one order settle on a single paid order", async () => {
+    const token = await signToken("USER");
+    const created = await createOrderWith(token, [{ productId: PRODUCT_ID, quantity: 1 }]);
+    const id = created.body.order.id;
+    const auth = { Authorization: `Bearer ${token}` };
+
+    const [first, second] = await Promise.all([
+      request(app).post(`/orders/${id}/pay`).set(auth),
+      request(app).post(`/orders/${id}/pay`).set(auth),
+    ]);
+
+    assert.equal(first.status, 200);
+    assert.equal(second.status, 200);
+    assert.equal(first.body.order.paymentRef, second.body.order.paymentRef);
+    assert.equal(
+      await prisma.outboxEvent.count({ where: { type: "order.paid" } }),
+      1,
+    );
   });
 
   it("POST /orders/:id/pay enforces ownership and existence", async () => {

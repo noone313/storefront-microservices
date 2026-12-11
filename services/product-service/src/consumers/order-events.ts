@@ -2,7 +2,11 @@ import amqp, { Channel, ChannelModel } from "amqplib";
 import { config } from "../config";
 import { prisma } from "../db";
 import { logger } from "../logger";
-import { applyOrderCancelled, applyOrderCreated } from "../services/product.service";
+import {
+  confirmForOrder,
+  releaseForOrder,
+  reserveForOrder,
+} from "../services/product.service";
 import { invalidateProductsCache } from "../cache";
 import {
   duplicateEventsIgnoredTotal,
@@ -12,6 +16,7 @@ import {
 export interface OrderCreatedEvent {
   eventId: string;
   orderId: string;
+  status?: "PENDING" | "PAID";
   items: { productId: string; quantity: number }[];
 }
 
@@ -21,7 +26,15 @@ export interface OrderCancelledEvent {
   items: { productId: string; quantity: number }[];
 }
 
+export interface OrderPaidEvent {
+  eventId: string;
+  orderId: string;
+}
+
 const isDuplicateEvent = (err: unknown) => (err as { code?: string }).code === "P2002";
+
+// أخطاء دائمة معروفة لا يفيد إعادتها؛ غيرها (انقطاع قاعدة/شبكة) قابل للمحاولة
+const isRetryable = (err: unknown) => (err as { code?: string }).code !== "P2025";
 
 // تسجيل الحدث وتطبيق أثره في معاملة واحدة: تكرار نفس الحدث لا يضاعف الأثر
 export async function handleOrderCreated(event: OrderCreatedEvent) {
@@ -30,7 +43,12 @@ export async function handleOrderCreated(event: OrderCreatedEvent) {
       await tx.processedEvent.create({
         data: { eventId: event.eventId, type: "order.created" },
       });
-      return applyOrderCreated(event.items ?? [], tx);
+      return reserveForOrder(
+        event.orderId,
+        event.items ?? [],
+        event.status === "PAID" ? "CONFIRMED" : "RESERVED",
+        tx,
+      );
     });
     await invalidateProductsCache();
     orderEventsProcessedTotal.inc({ event: "order.created" });
@@ -53,7 +71,7 @@ export async function handleOrderCancelled(event: OrderCancelledEvent) {
       await tx.processedEvent.create({
         data: { eventId: event.eventId, type: "order.cancelled" },
       });
-      await applyOrderCancelled(event.items ?? [], tx);
+      await releaseForOrder(event.orderId, tx);
     });
     await invalidateProductsCache();
     orderEventsProcessedTotal.inc({ event: "order.cancelled" });
@@ -67,12 +85,35 @@ export async function handleOrderCancelled(event: OrderCancelledEvent) {
   }
 }
 
+// الدفع اللاحق يؤكد الحجز فقط، دون أي تغيير في الكمية
+export async function handleOrderPaid(event: OrderPaidEvent) {
+  try {
+    await prisma.$transaction(async (tx) => {
+      await tx.processedEvent.create({
+        data: { eventId: event.eventId, type: "order.paid" },
+      });
+      await confirmForOrder(event.orderId, tx);
+    });
+    orderEventsProcessedTotal.inc({ event: "order.paid" });
+  } catch (err) {
+    if (isDuplicateEvent(err)) {
+      duplicateEventsIgnoredTotal.inc();
+      logger.info({ eventId: event.eventId }, "duplicate order.paid ignored");
+      return;
+    }
+    throw err;
+  }
+}
+
 export interface OrderConsumersOptions {
   url?: string;
   exchange?: string;
   createdQueue?: string;
   cancelledQueue?: string;
+  paidQueue?: string;
   retryDelayMs?: number;
+  retryTtlMs?: number;
+  maxRetries?: number;
   onConnection?: (connection: ChannelModel) => void;
   onReady?: () => void;
   signal?: AbortSignal;
@@ -80,33 +121,117 @@ export interface OrderConsumersOptions {
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-async function consume(
+interface ConsumeTarget {
+  queue: string;
+  bindingKey: string;
+  handler: (data: unknown) => Promise<void>;
+}
+
+interface RetryOptions {
+  exchange: string;
+  retryExchange: string;
+  retryTtlMs: number;
+  maxRetries: number;
+}
+
+// كل طابور معه: طابور إعادة بتأخير (TTL) يعيد للطابور الأصلي، وطابور ميت للمراجعة
+async function declareQueues(
   channel: Channel,
   exchange: string,
-  queue: string,
-  bindingKey: string,
-  handler: (data: unknown) => Promise<void>,
+  target: ConsumeTarget,
+  options: RetryOptions,
 ) {
-  await channel.assertQueue(queue, { durable: true });
-  await channel.bindQueue(queue, exchange, bindingKey);
+  await channel.assertQueue(target.queue, { durable: true });
+  await channel.bindQueue(target.queue, exchange, target.bindingKey);
 
-  await channel.consume(queue, async (msg) => {
+  await channel.assertExchange(options.retryExchange, "topic", { durable: true });
+  const retryQueue = `${target.queue}.retry`;
+  await channel.assertQueue(retryQueue, {
+    durable: true,
+    arguments: {
+      "x-message-ttl": options.retryTtlMs,
+      "x-dead-letter-exchange": exchange,
+      "x-dead-letter-routing-key": target.bindingKey,
+    },
+  });
+  await channel.bindQueue(retryQueue, options.retryExchange, retryQueue);
+}
+
+function deadLetter(channel: Channel, dlq: string, queue: string, msg: amqp.ConsumeMessage, reason: unknown) {
+  channel.sendToQueue(dlq, msg.content, {
+    persistent: true,
+    contentType: msg.properties.contentType,
+    headers: {
+      ...(msg.properties.headers ?? {}),
+      "x-original-queue": queue,
+      "x-error": String(reason),
+    },
+  });
+}
+
+function retryCount(msg: amqp.ConsumeMessage): number {
+  const value = (msg.properties.headers ?? {})["x-retries"];
+  return Number(value ?? 0) || 0;
+}
+
+async function consume(
+  channel: Channel,
+  target: ConsumeTarget,
+  options: RetryOptions,
+  dlq: string,
+) {
+  await channel.consume(target.queue, async (msg) => {
     if (!msg) return;
+
+    let payload: unknown;
     try {
-      await handler(JSON.parse(msg.content.toString()));
+      payload = JSON.parse(msg.content.toString());
+    } catch (err) {
+      // رسالة تالفة لا تفيد إعادتها: عزل مباشر
+      logger.error({ err, queue: target.queue }, "invalid message payload; dead-lettered");
+      deadLetter(channel, dlq, target.queue, msg, err);
+      channel.ack(msg);
+      return;
+    }
+
+    try {
+      await target.handler(payload);
       channel.ack(msg);
     } catch (err) {
-      // رسالة تالفة: نتخلص منها بدل إعادة المحاولة إلى ما لا نهاية
-      logger.error({ err, queue }, "failed to process message");
-      channel.nack(msg, false, false);
+      // لا ACK قبل نجاح المعاملة؛ الفشل إما إعادة متأخرة محدودة أو عزل نهائي
+      const attempts = retryCount(msg);
+      if (isRetryable(err) && attempts < options.maxRetries) {
+        logger.warn(
+          { err, queue: target.queue, attempt: attempts + 1 },
+          "processing failed; scheduled for retry",
+        );
+        channel.publish(options.retryExchange, `${target.queue}.retry`, msg.content, {
+          persistent: true,
+          contentType: "application/json",
+          headers: { ...(msg.properties.headers ?? {}), "x-retries": attempts + 1 },
+        });
+      } else {
+        logger.error({ err, queue: target.queue }, "processing failed; dead-lettered");
+        deadLetter(channel, dlq, target.queue, msg, err);
+      }
+      channel.ack(msg);
     }
   });
 
-  logger.info({ queue, bindingKey }, "consumer started");
+  logger.info({ queue: target.queue, bindingKey: target.bindingKey }, "consumer started");
 }
 
 // جلسة استهلاك واحدة تنتهي بإغلاق الاتصال (انقطاع الوسيط أو إيقافه)
-async function runSession(url: string, options: Required<Pick<OrderConsumersOptions, "exchange" | "createdQueue" | "cancelledQueue">> & OrderConsumersOptions) {
+async function runSession(
+  url: string,
+  options: Required<
+    Pick<
+      OrderConsumersOptions,
+      "exchange" | "createdQueue" | "cancelledQueue" | "paidQueue" | "retryTtlMs" | "maxRetries"
+    >
+  > &
+    OrderConsumersOptions,
+) {
   const connection = await amqp.connect(url, { timeout: 5000 });
   options.onConnection?.(connection);
 
@@ -119,12 +244,38 @@ async function runSession(url: string, options: Required<Pick<OrderConsumersOpti
     await channel.assertExchange(options.exchange, "topic", { durable: true });
     await channel.prefetch(10);
 
-    await consume(channel, options.exchange, options.createdQueue, "order.created", async (data) => {
-      await handleOrderCreated(data as OrderCreatedEvent);
-    });
-    await consume(channel, options.exchange, options.cancelledQueue, "order.cancelled", async (data) => {
-      await handleOrderCancelled(data as OrderCancelledEvent);
-    });
+    const retryOptions: RetryOptions = {
+      exchange: options.exchange,
+      retryExchange: `${options.exchange}.retry`,
+      retryTtlMs: options.retryTtlMs,
+      maxRetries: options.maxRetries,
+    };
+
+    const targets: ConsumeTarget[] = [
+      {
+        queue: options.createdQueue,
+        bindingKey: "order.created",
+        handler: async (data) => handleOrderCreated(data as OrderCreatedEvent),
+      },
+      {
+        queue: options.cancelledQueue,
+        bindingKey: "order.cancelled",
+        handler: async (data) => handleOrderCancelled(data as OrderCancelledEvent),
+      },
+      {
+        queue: options.paidQueue,
+        bindingKey: "order.paid",
+        handler: async (data) => handleOrderPaid(data as OrderPaidEvent),
+      },
+    ];
+
+    for (const target of targets) {
+      await declareQueues(channel, options.exchange, target, retryOptions);
+      await channel.assertQueue(`${target.queue}.dlq`, { durable: true });
+    }
+    for (const target of targets) {
+      await consume(channel, target, retryOptions, `${target.queue}.dlq`);
+    }
 
     options.onReady?.();
     await new Promise<void>((resolve) => connection.once("close", () => resolve()));
@@ -147,7 +298,10 @@ export async function startOrderConsumers(options: OrderConsumersOptions = {}) {
     exchange: options.exchange ?? "ecommerce",
     createdQueue: options.createdQueue ?? "product-service.order-created",
     cancelledQueue: options.cancelledQueue ?? "product-service.order-cancelled",
+    paidQueue: options.paidQueue ?? "product-service.order-paid",
     retryDelayMs: options.retryDelayMs ?? 5000,
+    retryTtlMs: options.retryTtlMs ?? 10_000,
+    maxRetries: options.maxRetries ?? 5,
   };
 
   while (!options.signal?.aborted) {

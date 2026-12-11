@@ -42,6 +42,7 @@ describe("consumer reconnection", () => {
   const exchange = `ecommerce.test.${suffix}`;
   const createdQueue = `test.created.${suffix}`;
   const cancelledQueue = `test.cancelled.${suffix}`;
+  const paidQueue = `test.paid.${suffix}`;
 
   const publishOrderCreated = async (event: object) => {
     const conn = await amqp.connect(url!);
@@ -63,6 +64,7 @@ describe("consumer reconnection", () => {
   });
 
   beforeEach(async () => {
+    await prisma.stockReservation.deleteMany();
     await prisma.processedEvent.deleteMany();
     await prisma.product.deleteMany();
   });
@@ -96,6 +98,7 @@ describe("consumer reconnection", () => {
         exchange,
         createdQueue,
         cancelledQueue,
+        paidQueue,
         retryDelayMs: 200,
         signal: controller.signal,
         onConnection: (connection) => {
@@ -140,8 +143,12 @@ describe("consumer reconnection", () => {
         const cleanup = await amqp.connect(url!).catch(() => undefined);
         if (cleanup) {
           const ch = await cleanup.createChannel();
-          await ch.deleteQueue(createdQueue).catch(() => {});
-          await ch.deleteQueue(cancelledQueue).catch(() => {});
+          for (const queue of [createdQueue, cancelledQueue, paidQueue]) {
+            await ch.deleteQueue(`${queue}.retry`).catch(() => {});
+            await ch.deleteQueue(`${queue}.dlq`).catch(() => {});
+            await ch.deleteQueue(queue).catch(() => {});
+          }
+          await ch.deleteExchange(`${exchange}.retry`).catch(() => {});
           await ch.deleteExchange(exchange).catch(() => {});
           await ch.close();
           await cleanup.close();

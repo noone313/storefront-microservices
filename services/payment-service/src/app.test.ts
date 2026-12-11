@@ -94,6 +94,52 @@ describe("payment-service", () => {
     assert.equal(res.body.error.message, "Validation failed");
   });
 
+  it("approving the same order twice returns the existing payment", async () => {
+    const orderId = "44444444-4444-4444-8444-444444444444";
+    const body = { amountCents: 5000, orderId, cardNumber: "4111111111111111" };
+
+    const first = await request(app)
+      .post("/payments")
+      .set("Authorization", `Bearer ${await token()}`)
+      .send(body);
+    const second = await request(app)
+      .post("/payments")
+      .set("Authorization", `Bearer ${await token()}`)
+      .send(body);
+
+    assert.equal(first.status, 201);
+    assert.equal(second.status, 201);
+    assert.equal(second.body.payment.id, first.body.payment.id);
+    assert.equal(second.body.payment.reference, first.body.payment.reference);
+    assert.equal(await prisma.payment.count(), 1);
+  });
+
+  it("concurrent approvals for one order yield a single payment", async () => {
+    const orderId = "55555555-5555-4555-8555-555555555555";
+    const body = { amountCents: 7000, orderId, cardNumber: "4111111111111111" };
+
+    const auth = { Authorization: `Bearer ${await token()}` };
+    const [a, b] = await Promise.all([
+      request(app).post("/payments").set(auth).send(body),
+      request(app).post("/payments").set(auth).send(body),
+    ]);
+
+    assert.equal(a.status, 201);
+    assert.equal(b.status, 201);
+    assert.equal(a.body.payment.reference, b.body.payment.reference);
+    assert.equal(await prisma.payment.count(), 1);
+  });
+
+  it("declined attempts are all recorded even for the same order", async () => {
+    const orderId = "66666666-6666-4666-8666-666666666666";
+    const body = { amountCents: 9000, orderId, cardNumber: "4000000000000000" };
+
+    const auth = { Authorization: `Bearer ${await token()}` };
+    await request(app).post("/payments").set(auth).send(body);
+    await request(app).post("/payments").set(auth).send(body);
+    assert.equal(await prisma.payment.count(), 2);
+  });
+
   it("GET /payments/:id returns the payment and 404 for unknown ids", async () => {
     const created = await request(app)
       .post("/payments")

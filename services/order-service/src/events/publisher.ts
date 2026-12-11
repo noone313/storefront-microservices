@@ -8,6 +8,7 @@ export interface OrderCreatedEvent {
   event: "order.created";
   orderId: string;
   userId: string;
+  status: "PENDING" | "PAID" | "CANCELLED";
   totalCents: number;
   items: { productId: string; quantity: number; unitPriceCents: number }[];
   occurredAt: string;
@@ -19,6 +20,14 @@ export interface OrderCancelledEvent {
   orderId: string;
   userId: string;
   items: { productId: string; quantity: number }[];
+  occurredAt: string;
+}
+
+export interface OrderPaidEvent {
+  eventId: string;
+  event: "order.paid";
+  orderId: string;
+  userId: string;
   occurredAt: string;
 }
 

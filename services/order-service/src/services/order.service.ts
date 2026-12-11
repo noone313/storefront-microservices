@@ -3,7 +3,11 @@ import { config } from "../config";
 import { prisma } from "../db";
 import { AppError } from "../errors";
 import { Prisma } from "../generated/prisma/client";
-import type { OrderCancelledEvent, OrderCreatedEvent } from "../events/publisher";
+import type {
+  OrderCancelledEvent,
+  OrderCreatedEvent,
+  OrderPaidEvent,
+} from "../events/publisher";
 import {
   ordersCancelledTotal,
   ordersCreatedTotal,
@@ -67,6 +71,7 @@ export async function createOrder(
       event: "order.created",
       orderId: order.id,
       userId: order.userId,
+      status: order.status,
       totalCents: order.totalCents,
       items: order.items.map((i) => ({
         productId: i.productId,
@@ -160,6 +165,10 @@ export async function payOrder(
   if (order.userId !== user.id && user.role !== "ADMIN") {
     throw new AppError(403, "Forbidden");
   }
+  // إعادة المحاولة بعد نجاح سابق آمنة: نعيد الطلب نفسه دون سحب جديد
+  if (order.status === "PAID") {
+    return prisma.order.findUniqueOrThrow({ where: { id }, include: { items: true } });
+  }
   if (order.status !== "PENDING") throw new AppError(409, "Order cannot be paid");
 
   const payment = await requestPayment(order.totalCents, order.id, card, authorization);
@@ -168,15 +177,37 @@ export async function payOrder(
     throw new AppError(402, "Payment declined by simulated gateway");
   }
 
-  // شرط الحالة داخل التحديث يمنع تأكيد الدفع مرتين حتى مع طلبين متزامنين
-  const result = await prisma.order.updateMany({
-    where: { id, status: "PENDING" },
-    data: { status: "PAID", paymentRef: payment.reference },
+  // الحالة والحدث في معاملة واحدة؛ وشرط الحالة يمنع تأكيد الدفع مرتين
+  const paidOrder = await prisma.$transaction(async (tx) => {
+    const result = await tx.order.updateMany({
+      where: { id, status: "PENDING" },
+      data: { status: "PAID", paymentRef: payment.reference },
+    });
+    if (result.count === 0) return null;
+
+    const eventId = randomUUID();
+    const payload: OrderPaidEvent = {
+      eventId,
+      event: "order.paid",
+      orderId: id,
+      userId: order.userId,
+      occurredAt: new Date().toISOString(),
+    };
+    await tx.outboxEvent.create({
+      data: { id: eventId, type: "order.paid", payload: payload as unknown as Prisma.InputJsonValue },
+    });
+
+    return tx.order.findUniqueOrThrow({ where: { id }, include: { items: true } });
   });
-  if (result.count === 0) throw new AppError(409, "Order cannot be paid");
+
+  if (!paidOrder) {
+    const current = await prisma.order.findUniqueOrThrow({ where: { id }, include: { items: true } });
+    if (current.status === "PAID") return current;
+    throw new AppError(409, "Order cannot be paid");
+  }
 
   ordersPaidTotal.inc();
-  return prisma.order.findUniqueOrThrow({ where: { id }, include: { items: true } });
+  return paidOrder;
 }
 
 export async function cancelOrder(id: string, user: { id: string; role: string }) {

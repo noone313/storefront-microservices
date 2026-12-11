@@ -78,9 +78,12 @@ export async function update(
   return product;
 }
 
-// خصم المخزون عند وصول حدث طلب جديد. يرجع معرّفات المنتجات التي لم يتوفر لها مخزون
-export async function applyOrderCreated(
+// حجز المخزون عند وصول حدث طلب: الخصم والحجز في نفس المعاملة.
+// يرجع معرّفات المنتجات التي لم يتوفر لها مخزون (لا يُنشأ لها حجز)
+export async function reserveForOrder(
+  orderId: string,
   items: { productId: string; quantity: number }[],
+  status: "RESERVED" | "CONFIRMED" = "RESERVED",
   db: Db = prisma,
 ): Promise<string[]> {
   const skipped: string[] = [];
@@ -89,20 +92,40 @@ export async function applyOrderCreated(
       where: { id: item.productId, stock: { gte: item.quantity } },
       data: { stock: { decrement: item.quantity } },
     });
-    if (result.count === 0) skipped.push(item.productId);
+    if (result.count === 0) {
+      skipped.push(item.productId);
+      continue;
+    }
+    await db.stockReservation.create({
+      data: { orderId, productId: item.productId, quantity: item.quantity, status },
+    });
   }
   return skipped;
 }
 
-// إرجاع المخزون عند إلغاء الطلب (حدث تعويضي)
-export async function applyOrderCancelled(
-  items: { productId: string; quantity: number }[],
-  db: Db = prisma,
-) {
-  for (const item of items) {
-    await db.product.updateMany({
-      where: { id: item.productId },
-      data: { stock: { increment: item.quantity } },
+// تحرير الحجوزات القائمة فقط. تحديث الحالة بشرط RESERVED يضمن التحرير مرة واحدة
+export async function releaseForOrder(orderId: string, db: Db = prisma) {
+  const reservations = await db.stockReservation.findMany({
+    where: { orderId, status: "RESERVED" },
+  });
+  for (const reservation of reservations) {
+    const released = await db.stockReservation.updateMany({
+      where: { id: reservation.id, status: "RESERVED" },
+      data: { status: "RELEASED" },
     });
+    if (released.count === 1) {
+      await db.product.updateMany({
+        where: { id: reservation.productId },
+        data: { stock: { increment: reservation.quantity } },
+      });
+    }
   }
+}
+
+// تأكيد البيع عند الدفع: الكمية تبقى مخصومة والحجز لا يعود قابلًا للتحرير
+export async function confirmForOrder(orderId: string, db: Db = prisma) {
+  await db.stockReservation.updateMany({
+    where: { orderId, status: "RESERVED" },
+    data: { status: "CONFIRMED" },
+  });
 }

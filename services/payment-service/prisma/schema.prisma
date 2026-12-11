@@ -14,13 +14,15 @@ enum PaymentStatus {
 }
 
 model Payment {
-  id          String        @id @default(uuid())
-  orderId     String?       @map("order_id")
-  amountCents Int           @map("amount_cents")
-  status      PaymentStatus
-  reference   String        @unique
-  cardLast4   String?       @map("card_last4")
-  createdAt   DateTime      @default(now()) @map("created_at")
+  id              String        @id @default(uuid())
+  orderId         String?       @map("order_id")
+  amountCents     Int           @map("amount_cents")
+  status          PaymentStatus
+  reference       String        @unique
+  cardLast4       String?       @map("card_last4")
+  // يمنع دفعتين معتمدتين لنفس الطلب؛ القيمة فارغة عند الرفض أو الشراء بلا طلب
+  approvedOrderId String?       @unique @map("approved_order_id")
+  createdAt       DateTime      @default(now()) @map("created_at")
 
   @@index([orderId])
   @@map("payments")

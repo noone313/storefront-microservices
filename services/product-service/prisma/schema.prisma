@@ -29,3 +29,24 @@ model ProcessedEvent {
 
   @@map("processed_events")
 }
+
+enum ReservationStatus {
+  RESERVED
+  CONFIRMED
+  RELEASED
+}
+
+// حجز المخزون: لا يُعاد إلا ما كان محجوزًا فعلًا، ومرة واحدة فقط
+model StockReservation {
+  id        String            @id @default(uuid())
+  orderId   String            @map("order_id")
+  productId String            @map("product_id")
+  quantity  Int
+  status    ReservationStatus @default(RESERVED)
+  createdAt DateTime          @default(now()) @map("created_at")
+  updatedAt DateTime          @updatedAt @map("updated_at")
+
+  @@unique([orderId, productId])
+  @@index([orderId])
+  @@map("stock_reservations")
+}

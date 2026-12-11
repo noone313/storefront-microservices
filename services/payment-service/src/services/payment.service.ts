@@ -15,18 +15,29 @@ export async function createPayment(input: CardInput & { amountCents: number; or
   const declined = input.cardNumber?.trim().endsWith("0000") ?? false;
   const reference = `SIM-${Date.now().toString(36).toUpperCase()}-${randomUUID().slice(0, 6).toUpperCase()}`;
 
-  return prisma.payment.create({
-    data: {
-      orderId: input.orderId ?? null,
-      amountCents: input.amountCents,
-      status: declined ? "DECLINED" : "APPROVED",
-      reference,
-      cardLast4: input.cardNumber ? input.cardNumber.trim().slice(-4) : null,
-    },
-  }).then((payment) => {
+  try {
+    const payment = await prisma.payment.create({
+      data: {
+        orderId: input.orderId ?? null,
+        amountCents: input.amountCents,
+        status: declined ? "DECLINED" : "APPROVED",
+        reference,
+        cardLast4: input.cardNumber ? input.cardNumber.trim().slice(-4) : null,
+        approvedOrderId: !declined && input.orderId ? input.orderId : null,
+      },
+    });
     paymentsTotal.inc({ status: payment.status });
     return payment;
-  });
+  } catch (err) {
+    // قيد approvedOrderId الفريد يضمن دفعة معتمدة واحدة لكل طلب؛ نعيد القائمة بدل سحب ثانٍ
+    if (declined || !input.orderId) throw err;
+    if ((err as { code?: string }).code !== "P2002") throw err;
+    const existing = await prisma.payment.findFirst({
+      where: { orderId: input.orderId, status: "APPROVED" },
+    });
+    if (existing) return existing;
+    throw err;
+  }
 }
 
 export async function getPayment(id: string) {
