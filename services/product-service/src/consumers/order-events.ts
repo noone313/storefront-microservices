@@ -9,6 +9,13 @@ import {
 } from "../services/product.service";
 import { invalidateProductsCache } from "../cache";
 import {
+  currentTraceparent,
+  producerSpan,
+  safeErrorLabel,
+  stripTracingHeaders,
+  traceConsume,
+} from "../messaging-tracing";
+import {
   duplicateEventsIgnoredTotal,
   orderEventsProcessedTotal,
 } from "../metrics";
@@ -177,16 +184,63 @@ async function declareQueues(
   await channel.bindQueue(retryQueue, options.retryExchange, retryQueue);
 }
 
-function deadLetter(channel: Channel, dlq: string, queue: string, msg: amqp.ConsumeMessage, reason: unknown) {
-  channel.sendToQueue(dlq, msg.content, {
-    persistent: true,
-    contentType: msg.properties.contentType,
-    headers: {
-      ...(msg.properties.headers ?? {}),
-      "x-original-queue": queue,
-      "x-error": String(reason),
-    },
+// إعادة الإرسال: تتبع جديد للمحاولة، مع Link إلى الأصل عبر x-origin-traceparent
+function publishRetry(
+  channel: Channel,
+  options: RetryOptions,
+  target: ConsumeTarget,
+  msg: amqp.ConsumeMessage,
+  nextAttempt: number,
+) {
+  const previousOrigin = (msg.properties.headers ?? {})["x-origin-traceparent"];
+  const headers = stripTracingHeaders(msg.properties.headers as Record<string, unknown>);
+  headers["x-origin-traceparent"] =
+    typeof previousOrigin === "string" ? previousOrigin : currentTraceparent();
+  headers["x-retries"] = nextAttempt;
+
+  const span = producerSpan("schedule retry", {
+    "messaging.destination.name": `${target.queue}.retry`,
+    "messaging.retry.attempt": nextAttempt,
   });
+  try {
+    channel.publish(options.retryExchange, `${target.queue}.retry`, msg.content, {
+      persistent: true,
+      contentType: "application/json",
+      headers,
+    });
+  } finally {
+    span.end();
+  }
+}
+
+// العزل النهائي: يبقى سياق الرسالة الأصلية في الرأس، والخطأ مصنّف دون محتوى
+function publishDeadLetter(
+  channel: Channel,
+  dlq: string,
+  queue: string,
+  msg: amqp.ConsumeMessage,
+  reason: string,
+) {
+  const previousOrigin = (msg.properties.headers ?? {})["x-origin-traceparent"];
+  const headers = stripTracingHeaders(msg.properties.headers as Record<string, unknown>);
+  headers["x-origin-traceparent"] =
+    typeof previousOrigin === "string" ? previousOrigin : currentTraceparent();
+  headers["x-original-queue"] = queue;
+  headers["x-error"] = reason;
+
+  const span = producerSpan("dead-letter", {
+    "messaging.destination.name": dlq,
+    "messaging.error.type": reason,
+  });
+  try {
+    channel.sendToQueue(dlq, msg.content, {
+      persistent: true,
+      contentType: msg.properties.contentType,
+      headers,
+    });
+  } finally {
+    span.end();
+  }
 }
 
 function retryCount(msg: amqp.ConsumeMessage): number {
@@ -202,40 +256,55 @@ async function consume(
 ) {
   await channel.consume(target.queue, async (msg) => {
     if (!msg) return;
-
-    let payload: unknown;
-    try {
-      payload = JSON.parse(msg.content.toString());
-    } catch (err) {
-      // رسالة تالفة لا تفيد إعادتها: عزل مباشر
-      logger.error({ err, queue: target.queue }, "invalid message payload; dead-lettered");
-      deadLetter(channel, dlq, target.queue, msg, err);
-      channel.ack(msg);
-      return;
-    }
+    const headers = (msg.properties.headers ?? {}) as Record<string, unknown>;
 
     try {
-      await target.handler(payload);
-      channel.ack(msg);
-    } catch (err) {
-      // لا ACK قبل نجاح المعاملة؛ الفشل إما إعادة متأخرة محدودة أو عزل نهائي
-      const attempts = retryCount(msg);
-      if (isRetryable(err) && attempts < options.maxRetries) {
-        logger.warn(
-          { err, queue: target.queue, attempt: attempts + 1 },
-          "processing failed; scheduled for retry",
-        );
-        channel.publish(options.retryExchange, `${target.queue}.retry`, msg.content, {
-          persistent: true,
-          contentType: "application/json",
-          headers: { ...(msg.properties.headers ?? {}), "x-retries": attempts + 1 },
-        });
-      } else {
-        logger.error({ err, queue: target.queue }, "processing failed; dead-lettered");
-        deadLetter(channel, dlq, target.queue, msg, err);
-      }
-      channel.ack(msg);
+      await traceConsume(
+        `${target.queue} process`,
+        headers,
+        { "messaging.destination.name": target.queue },
+        async (span) => {
+          let payload: unknown;
+          try {
+            payload = JSON.parse(msg.content.toString());
+          } catch {
+            // رسالة تالفة لا تفيد إعادتها: عزل مباشر دون كشف المحتوى
+            span.setAttribute("error.type", "invalid-json");
+            logger.error(
+              { queue: target.queue, error: "invalid-json" },
+              "invalid message payload; dead-lettered",
+            );
+            publishDeadLetter(channel, dlq, target.queue, msg, "invalid-json");
+            return;
+          }
+
+          const eventId = (payload as { eventId?: unknown }).eventId;
+          if (typeof eventId === "string") span.setAttribute("messaging.message.id", eventId);
+
+          try {
+            await target.handler(payload);
+          } catch (err) {
+            // لا ACK قبل نجاح المعاملة؛ الفشل إما إعادة متأخرة محدودة أو عزل نهائي
+            const attempts = retryCount(msg);
+            if (isRetryable(err) && attempts < options.maxRetries) {
+              logger.warn(
+                { err, queue: target.queue, attempt: attempts + 1 },
+                "processing failed; scheduled for retry",
+              );
+              publishRetry(channel, options, target, msg, attempts + 1);
+            } else {
+              logger.error({ err, queue: target.queue }, "processing failed; dead-lettered");
+              publishDeadLetter(channel, dlq, target.queue, msg, safeErrorLabel(err));
+            }
+            throw err;
+          }
+        },
+      );
+    } catch {
+      // الفشل سُجّل على الـ span، والرسالة أُعيدت أو عُزلت
     }
+
+    channel.ack(msg);
   });
 
   logger.info({ queue: target.queue, bindingKey: target.bindingKey }, "consumer started");

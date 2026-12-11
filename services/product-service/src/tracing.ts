@@ -10,6 +10,8 @@ export const sdk = new NodeSDK({
   instrumentations: [
     getNodeAutoInstrumentations({
       "@opentelemetry/instrumentation-fs": { enabled: false },
+      // التتبع اليدوي للرسائل يقرر بين الأبوة وLink للإعادة والعزل
+      "@opentelemetry/instrumentation-amqplib": { enabled: false },
     }),
   ],
 });

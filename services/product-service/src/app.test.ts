@@ -15,6 +15,7 @@ import {
   handleOrderCreated,
   handleOrderPaid,
 } from "./consumers/order-events";
+import { deliveryPlan, safeErrorLabel } from "./messaging-tracing";
 
 const userId = "11111111-1111-1111-1111-111111111111";
 let privateKeyPromise: ReturnType<typeof importPKCS8> | undefined;
@@ -428,6 +429,39 @@ describe("product-service", () => {
       .set("x-internal-token", "test-internal-token")
       .send(body);
     assert.equal(released.body.valid, false);
+  });
+
+  it("delivery plan inherits context for normal deliveries and links retry/replay", () => {
+    const traceA = "a".repeat(32);
+    const traceB = "b".repeat(32);
+    const tpA = `00-${traceA}-${"1".repeat(16)}-01`;
+    const tpB = `00-${traceB}-${"2".repeat(16)}-01`;
+
+    const normal = deliveryPlan({ traceparent: tpA });
+    assert.equal(normal.kind, "normal");
+    assert.equal(normal.parent?.traceId, traceA);
+    assert.equal(normal.link, undefined);
+
+    const retry = deliveryPlan({ "x-origin-traceparent": tpA, "x-retries": "2" });
+    assert.equal(retry.kind, "retry");
+    assert.equal(retry.parent, undefined);
+    assert.equal(retry.link?.traceId, traceA);
+    assert.equal(retry.attempt, 2);
+
+    const replay = deliveryPlan({ traceparent: tpB, "x-origin-traceparent": tpA, "x-replayed": "true" });
+    assert.equal(replay.kind, "replay");
+    assert.equal(replay.parent?.traceId, traceB);
+    assert.equal(replay.link?.traceId, traceA);
+
+    const invalid = deliveryPlan({ traceparent: "00-bad", "x-origin-traceparent": "nope" });
+    assert.equal(invalid.kind, "normal");
+    assert.equal(invalid.parent, undefined);
+  });
+
+  it("sanitizes corrupt message errors without leaking message content", () => {
+    const label = safeErrorLabel(new SyntaxError('Unexpected token "SECRET-MARKER" in JSON'));
+    assert.equal(label, "invalid-json");
+    assert.ok(!label.includes("SECRET-MARKER"));
   });
 
   it("rejects a garbage token", async () => {

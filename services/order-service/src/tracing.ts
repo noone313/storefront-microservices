@@ -10,6 +10,8 @@ export const sdk = new NodeSDK({
   instrumentations: [
     getNodeAutoInstrumentations({
       "@opentelemetry/instrumentation-fs": { enabled: false },
+      // النشر يُتبع يدويًا لضمان حقن traceparent في رؤوس الرسالة
+      "@opentelemetry/instrumentation-amqplib": { enabled: false },
     }),
   ],
 });

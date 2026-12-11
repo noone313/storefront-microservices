@@ -293,6 +293,9 @@ services:
     container_name: ecommerce-otel-collector
     volumes:
       - ./infra/observability/otel/collector.yml:/etc/otelcol-contrib/config.yaml:ro
+    ports:
+      # محلي فقط لأدوات التطوير (مثل سكربت إعادة الـ DLQ)
+      - "127.0.0.1:4318:4318"
     depends_on:
       tempo:
         condition: service_started

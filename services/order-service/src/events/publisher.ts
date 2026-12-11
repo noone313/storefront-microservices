@@ -1,6 +1,7 @@
 import amqp, { ConfirmChannel } from "amqplib";
 import { config } from "../config";
 import { prisma } from "../db";
+import { publishWithProducerSpan } from "../messaging-tracing";
 import { outboxEventsPublishedTotal, outboxPendingEvents } from "../metrics";
 
 export interface OrderCreatedEvent {
@@ -57,11 +58,22 @@ function getChannel(): Promise<ConfirmChannel> {
 
 async function publish(routingKey: string, payload: unknown) {
   const channel = await getChannel();
-  channel.publish("ecommerce", routingKey, Buffer.from(JSON.stringify(payload)), {
-    persistent: true,
-    contentType: "application/json",
-  });
-  await channel.waitForConfirms();
+  // traceparent يُحقن في رؤوس الرسالة ليورثه مستهلك الخدمة التالية
+  await publishWithProducerSpan(
+    `publish ${routingKey}`,
+    {
+      "messaging.destination.name": "ecommerce",
+      "messaging.rabbitmq.routing_key": routingKey,
+    },
+    async (headers) => {
+      channel.publish("ecommerce", routingKey, Buffer.from(JSON.stringify(payload)), {
+        persistent: true,
+        contentType: "application/json",
+        headers,
+      });
+      await channel.waitForConfirms();
+    },
+  );
 }
 
 // الإطلاق الفوري بعد الطلب قد يتزامن مع الموزّع الدوري: النداءات المتزامنة تتشارك نفس العملية
