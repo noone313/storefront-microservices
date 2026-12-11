@@ -11,6 +11,7 @@ const schema = z.object({
   LOG_LEVEL: z.enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"]).default("info"),
   CORS_ORIGIN: z.string().default("*"),
   BODY_LIMIT: z.string().default("10kb"),
+  INTERNAL_API_TOKEN: z.string().default(""),
 });
 
 export const config = schema.parse(process.env);

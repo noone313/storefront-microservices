@@ -5,6 +5,8 @@ import cors from "cors";
 import pinoHttp from "pino-http";
 import { prisma } from "./db";
 import { paymentRouter } from "./routes/payment.routes";
+import { internalPaymentRouter } from "./routes/internal.routes";
+import { requireInternalToken } from "./middlewares/internal-auth";
 import { errorHandler, notFound } from "./middlewares/error-handler";
 import { config } from "./config";
 import { logger } from "./logger";
@@ -87,6 +89,7 @@ app.get("/ready", async (_req: Request, res: Response) => {
   }
 });
 
+app.use("/internal/payments", requireInternalToken, internalPaymentRouter);
 app.use("/payments", paymentRouter);
 
 app.use(notFound);

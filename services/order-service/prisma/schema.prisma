@@ -15,13 +15,15 @@ enum OrderStatus {
 }
 
 model Order {
-  id         String      @id @default(uuid())
-  userId     String      @map("user_id")
-  totalCents Int         @map("total_cents")
-  status     OrderStatus @default(PENDING)
-  paymentRef String?     @map("payment_ref")
-  createdAt  DateTime    @default(now()) @map("created_at")
-  items      OrderItem[]
+  id           String      @id @default(uuid())
+  userId       String      @map("user_id")
+  totalCents   Int         @map("total_cents")
+  status       OrderStatus @default(PENDING)
+  paymentRef   String?     @map("payment_ref")
+  createdAt    DateTime    @default(now()) @map("created_at")
+  // يُختم بعد أن تتحقق المطابقة من طلب ملغى، فلا يُفحص مرة بعد مرة
+  reconciledAt DateTime?   @map("reconciled_at")
+  items        OrderItem[]
 
   @@index([userId])
   @@map("orders")

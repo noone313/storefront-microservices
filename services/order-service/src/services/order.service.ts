@@ -16,6 +16,9 @@ import {
   ordersExpiredTotal,
   ordersPaidTotal,
   paymentsDeclinedTotal,
+  reconciliationFailuresTotal,
+  reconciliationFinalizedTotal,
+  reconciliationRunsTotal,
 } from "../metrics";
 
 type ItemInput = { productId: string; quantity: number };
@@ -23,6 +26,12 @@ type ItemInput = { productId: string; quantity: number };
 // مهلة إتمام الدفع قبل إلغاء الطلب تلقائيًا وإعادة المخزون
 export const PENDING_PAYMENT_TTL_MS = 15 * 60 * 1000;
 export const EXPIRY_INTERVAL_MS = 60 * 1000;
+
+// المطابقة: نتجاهل الطلبات الحديثة (قد تكون قيد الدفع) ونفحص آخر 24 ساعة فقط
+export const RECONCILE_GRACE_MS = 2 * 60 * 1000;
+export const RECONCILE_HORIZON_MS = 24 * 60 * 60 * 1000;
+export const RECONCILE_INTERVAL_MS = 60 * 1000;
+export const RECONCILE_BATCH = 20;
 
 export async function fetchProduct(productId: string) {
   const res = await fetch(`${config.PRODUCT_SERVICE_URL}/products/${productId}`);
@@ -171,6 +180,70 @@ export async function requestRefund(reference: string, authorization: string) {
   if (!res.ok) throw new AppError(502, "Payment service unavailable");
 }
 
+interface OrderWithItems {
+  id: string;
+  userId: string;
+  items: { productId: string; quantity: number }[];
+}
+
+// الحالة والحدث في معاملة واحدة؛ تُستخدم عند الدفع والمطابقة معًا
+async function finalizePaidOrder(orderId: string, paymentRef: string) {
+  return prisma.$transaction(async (tx) => {
+    const result = await tx.order.updateMany({
+      where: { id: orderId, status: "PENDING" },
+      data: { status: "PAID", paymentRef },
+    });
+    if (result.count === 0) return null;
+
+    const order = await tx.order.findUniqueOrThrow({
+      where: { id: orderId },
+      include: { items: true },
+    });
+    const eventId = randomUUID();
+    const payload: OrderPaidEvent = {
+      eventId,
+      event: "order.paid",
+      orderId,
+      userId: order.userId,
+      items: order.items.map((i) => ({ productId: i.productId, quantity: i.quantity })),
+      occurredAt: new Date().toISOString(),
+    };
+    await tx.outboxEvent.create({
+      data: { id: eventId, type: "order.paid", payload: payload as unknown as Prisma.InputJsonValue },
+    });
+    return order;
+  });
+}
+
+// إلغاء طلب معلّق مع حدثه (للانتهاء والمطابقة)، اختياريًا بشرط عمر أدنى
+async function cancelPendingOrderRecord(order: OrderWithItems, cutoff?: Date): Promise<boolean> {
+  return prisma.$transaction(async (tx) => {
+    const result = await tx.order.updateMany({
+      where: {
+        id: order.id,
+        status: "PENDING",
+        ...(cutoff ? { createdAt: { lt: cutoff } } : {}),
+      },
+      data: { status: "CANCELLED" },
+    });
+    if (result.count === 0) return false;
+
+    const eventId = randomUUID();
+    const payload: OrderCancelledEvent = {
+      eventId,
+      event: "order.cancelled",
+      orderId: order.id,
+      userId: order.userId,
+      items: order.items.map((i) => ({ productId: i.productId, quantity: i.quantity })),
+      occurredAt: new Date().toISOString(),
+    };
+    await tx.outboxEvent.create({
+      data: { id: eventId, type: "order.cancelled", payload: payload as unknown as Prisma.InputJsonValue },
+    });
+    return true;
+  });
+}
+
 export async function payOrder(
   id: string,
   user: { id: string; role: string },
@@ -195,28 +268,7 @@ export async function payOrder(
   }
 
   // الحالة والحدث في معاملة واحدة؛ وشرط الحالة يمنع تأكيد الدفع مرتين
-  const paidOrder = await prisma.$transaction(async (tx) => {
-    const result = await tx.order.updateMany({
-      where: { id, status: "PENDING" },
-      data: { status: "PAID", paymentRef: payment.reference },
-    });
-    if (result.count === 0) return null;
-
-    const eventId = randomUUID();
-    const payload: OrderPaidEvent = {
-      eventId,
-      event: "order.paid",
-      orderId: id,
-      userId: order.userId,
-      items: order.items.map((i) => ({ productId: i.productId, quantity: i.quantity })),
-      occurredAt: new Date().toISOString(),
-    };
-    await tx.outboxEvent.create({
-      data: { id: eventId, type: "order.paid", payload: payload as unknown as Prisma.InputJsonValue },
-    });
-
-    return tx.order.findUniqueOrThrow({ where: { id }, include: { items: true } });
-  });
+  const paidOrder = await finalizePaidOrder(id, payment.reference);
 
   if (!paidOrder) {
     const current = await prisma.order.findUniqueOrThrow({ where: { id }, include: { items: true } });
@@ -294,33 +346,148 @@ export async function cancelExpiredOrders(now: Date = new Date()): Promise<strin
 
   const cancelled: string[] = [];
   for (const order of stale) {
-    const done = await prisma.$transaction(async (tx) => {
-      const result = await tx.order.updateMany({
-        where: { id: order.id, status: "PENDING", createdAt: { lt: cutoff } },
-        data: { status: "CANCELLED" },
-      });
-      if (result.count === 0) return false;
-
-      const eventId = randomUUID();
-      const payload: OrderCancelledEvent = {
-        eventId,
-        event: "order.cancelled",
-        orderId: order.id,
-        userId: order.userId,
-        items: order.items.map((i) => ({ productId: i.productId, quantity: i.quantity })),
-        occurredAt: new Date().toISOString(),
-      };
-      await tx.outboxEvent.create({
-        data: { id: eventId, type: "order.cancelled", payload: payload as unknown as Prisma.InputJsonValue },
-      });
-      return true;
-    });
-
-    if (done) {
+    if (await cancelPendingOrderRecord(order, cutoff)) {
       cancelled.push(order.id);
       ordersCancelledTotal.inc();
       ordersExpiredTotal.inc();
     }
   }
   return cancelled;
+}
+
+// ============================================================
+// المطابقة الدورية (Reconciliation): تعتمد على واجهات داخلية فقط،
+// لا تقرأ قاعدة الدفع ولا قاعدة المنتجات مباشرة
+// ============================================================
+
+export interface RemotePayment {
+  status: "APPROVED" | "DECLINED" | "REFUNDED";
+  reference: string;
+}
+
+function internalHeaders(extra: Record<string, string> = {}) {
+  return { "x-internal-token": config.INTERNAL_API_TOKEN, ...extra };
+}
+
+export async function requestPaymentStatus(orderId: string): Promise<RemotePayment | null> {
+  const res = await fetch(
+    `${config.PAYMENT_SERVICE_URL}/internal/payments/by-order/${orderId}`,
+    { headers: internalHeaders() },
+  );
+  if (!res.ok) throw new AppError(502, "Payment service unavailable");
+  const body = (await res.json()) as { payment: RemotePayment | null };
+  return body.payment;
+}
+
+export async function requestRefundInternal(reference: string) {
+  const res = await fetch(`${config.PAYMENT_SERVICE_URL}/internal/payments/refund`, {
+    method: "POST",
+    headers: internalHeaders({ "content-type": "application/json" }),
+    body: JSON.stringify({ reference }),
+  });
+  if (!res.ok) throw new AppError(502, "Payment service unavailable");
+}
+
+export async function checkReservations(
+  orderId: string,
+  items: { productId: string; quantity: number }[],
+): Promise<boolean> {
+  const res = await fetch(`${config.PRODUCT_SERVICE_URL}/internal/reservations/check`, {
+    method: "POST",
+    headers: internalHeaders({ "content-type": "application/json" }),
+    body: JSON.stringify({ orderId, items }),
+  });
+  if (!res.ok) throw new AppError(502, "Product service unavailable");
+  const body = (await res.json()) as { valid: boolean };
+  return body.valid;
+}
+
+async function markReconciled(orderId: string) {
+  await prisma.order.update({
+    where: { id: orderId },
+    data: { reconciledAt: new Date() },
+  });
+}
+
+export interface ReconciliationSummary {
+  checked: number;
+  finalized: number;
+  cancelled: number;
+  refunded: number;
+  failed: number;
+}
+
+// تُشغّل دوريًا: تُنهي طلبًا معلّقًا له دفعة معتمدة وحجز صالح، أو تعوّض وتلغي.
+// الطلبات الملغاة تُفحص مرة واحدة وتُختم، وفشل الدفع يُعاد في الدورة التالية.
+export async function reconcileOrders(
+  options: { now?: Date; graceMs?: number; horizonMs?: number; limit?: number } = {},
+): Promise<ReconciliationSummary> {
+  const now = options.now ?? new Date();
+  const graceMs = options.graceMs ?? RECONCILE_GRACE_MS;
+  const horizonMs = options.horizonMs ?? RECONCILE_HORIZON_MS;
+
+  const candidates = await prisma.order.findMany({
+    where: {
+      createdAt: {
+        gte: new Date(now.getTime() - horizonMs),
+        lte: new Date(now.getTime() - graceMs),
+      },
+      OR: [{ status: "PENDING" }, { status: "CANCELLED", reconciledAt: null }],
+    },
+    include: { items: true },
+    orderBy: { createdAt: "asc" },
+    take: options.limit ?? RECONCILE_BATCH,
+  });
+
+  const summary: ReconciliationSummary = {
+    checked: candidates.length,
+    finalized: 0,
+    cancelled: 0,
+    refunded: 0,
+    failed: 0,
+  };
+
+  for (const order of candidates) {
+    try {
+      const payment = await requestPaymentStatus(order.id);
+      const approved = payment?.status === "APPROVED";
+
+      if (order.status === "PENDING" && approved && payment) {
+        if (await checkReservations(order.id, order.items)) {
+          if (await finalizePaidOrder(order.id, payment.reference)) {
+            summary.finalized += 1;
+            reconciliationFinalizedTotal.inc();
+          }
+          continue;
+        }
+        // الحجز لم يعد صالحًا: لا نثبت الدفع، نلغي ونسترجع
+        if (await cancelPendingOrderRecord(order)) {
+          summary.cancelled += 1;
+          ordersCancelledTotal.inc();
+        }
+        await requestRefundInternal(payment.reference);
+        checkoutCompensationsTotal.inc();
+        summary.refunded += 1;
+        await markReconciled(order.id);
+        continue;
+      }
+
+      if (order.status === "CANCELLED") {
+        if (approved && payment) {
+          await requestRefundInternal(payment.reference);
+          checkoutCompensationsTotal.inc();
+          summary.refunded += 1;
+        }
+        await markReconciled(order.id);
+      }
+      // PENDING بلا دفعة معتمدة: يبقى لمهمة الانتهاء أو الدورة القادمة
+    } catch (err) {
+      summary.failed += 1;
+      reconciliationFailuresTotal.inc();
+      logger.error({ err, orderId: order.id }, "reconciliation failed");
+    }
+  }
+
+  reconciliationRunsTotal.inc();
+  return summary;
 }

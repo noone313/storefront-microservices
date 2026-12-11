@@ -46,6 +46,14 @@ export async function getPayment(id: string) {
   return payment;
 }
 
+// آخر دفعة معتمدة أو مسترجعة لطلب معيّن (للمطابقة الدورية)
+export async function findPaymentByOrder(orderId: string) {
+  return prisma.payment.findFirst({
+    where: { orderId, status: { in: ["APPROVED", "REFUNDED"] } },
+    orderBy: { createdAt: "desc" },
+  });
+}
+
 // تعويض الساغا: عكس دفعة معتمدة مرة واحدة فقط، والإعادة آمنة
 export async function refundPayment(reference: string) {
   const payment = await prisma.payment.findUnique({ where: { reference } });

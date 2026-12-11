@@ -174,6 +174,35 @@ describe("payment-service", () => {
     assert.equal(unknown.status, 404);
   });
 
+  it("internal lookup and refund require the service token", async () => {
+    const auth = { Authorization: `Bearer ${await token()}` };
+    const orderId = "77777777-7777-4777-8777-777777777777";
+    const created = await request(app)
+      .post("/payments")
+      .set(auth)
+      .send({ amountCents: 1000, orderId, cardNumber: "4111111111111111" });
+
+    const unauthorized = await request(app).get(`/internal/payments/by-order/${orderId}`);
+    assert.equal(unauthorized.status, 401);
+
+    const internal = { "x-internal-token": "test-internal-token" };
+    const found = await request(app)
+      .get(`/internal/payments/by-order/${orderId}`)
+      .set(internal);
+    assert.equal(found.status, 200);
+    assert.equal(found.body.payment.status, "APPROVED");
+
+    const refunded = await request(app)
+      .post("/internal/payments/refund")
+      .set(internal)
+      .send({ reference: created.body.payment.reference });
+    assert.equal(refunded.status, 200);
+    assert.equal(refunded.body.payment.status, "REFUNDED");
+
+    const after = await request(app).get(`/internal/payments/by-order/${orderId}`).set(internal);
+    assert.equal(after.body.payment.status, "REFUNDED");
+  });
+
   it("GET /payments/:id returns the payment and 404 for unknown ids", async () => {
     const created = await request(app)
       .post("/payments")

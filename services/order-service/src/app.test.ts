@@ -6,7 +6,12 @@ import { app } from "./app";
 import { config } from "./config";
 import { prisma } from "./db";
 import { flushOutbox } from "./events/publisher";
-import { cancelExpiredOrders, PENDING_PAYMENT_TTL_MS } from "./services/order.service";
+import {
+  cancelExpiredOrders,
+  PENDING_PAYMENT_TTL_MS,
+  reconcileOrders,
+} from "./services/order.service";
+import { paymentStub, resetPaymentStub } from "./test/setup";
 
 // يجب أن يطابق المعرّف في src/test/setup.ts (خدمة المنتجات الوهمية)
 const PRODUCT_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -47,6 +52,7 @@ describe("order-service", () => {
   });
 
   beforeEach(async () => {
+    resetPaymentStub();
     await prisma.checkoutRequest.deleteMany();
     await prisma.outboxEvent.deleteMany();
     await prisma.orderItem.deleteMany();
@@ -297,6 +303,130 @@ describe("order-service", () => {
     assert.equal(await prisma.outboxEvent.count({ where: { type: "order.cancelled" } }), 1);
 
     assert.deepEqual(await cancelExpiredOrders(), []);
+  });
+
+  it("finalizes an order when payment succeeded but the response was lost", async () => {
+    const token = await signToken("USER");
+    const auth = { Authorization: `Bearer ${token}` };
+    const created = await createOrderWith(token, [{ productId: PRODUCT_ID, quantity: 1 }]);
+    const id = created.body.order.id;
+
+    const lost = await request(app)
+      .post(`/orders/${id}/pay`)
+      .set(auth)
+      .send({ cardNumber: "4888888888888888" });
+    assert.equal(lost.status, 500);
+    let row = await prisma.order.findUniqueOrThrow({ where: { id } });
+    assert.equal(row.status, "PENDING");
+    assert.equal(paymentStub.payAttempts.get(id), 1);
+
+    await prisma.order.update({
+      where: { id },
+      data: { createdAt: new Date(Date.now() - 3 * 60 * 1000) },
+    });
+    const summary = await reconcileOrders();
+    assert.equal(summary.finalized, 1);
+
+    row = await prisma.order.findUniqueOrThrow({ where: { id } });
+    assert.equal(row.status, "PAID");
+    assert.equal(row.paymentRef, "SIM-TEST-REF");
+    // لا دفعة ثانية: نفس المحاولة الوحيدة
+    assert.equal(paymentStub.payAttempts.get(id), 1);
+    assert.equal(await prisma.outboxEvent.count({ where: { type: "order.paid" } }), 1);
+  });
+
+  it("settles the expiry-versus-payment race with a single refund and no contradiction", async () => {
+    const token = await signToken("USER");
+    const auth = { Authorization: `Bearer ${token}` };
+    const created = await createOrderWith(token, [{ productId: PRODUCT_ID, quantity: 1 }]);
+    const id = created.body.order.id;
+    await prisma.order.update({
+      where: { id },
+      data: { createdAt: new Date(Date.now() - PENDING_PAYMENT_TTL_MS - 60_000) },
+    });
+
+    // الدفع يجري ببطء بينما تلغي مهمة الانتهاء الطلب (نبدأ الطلب فورًا عبر end)
+    const payPromise = new Promise<request.Response>((resolve, reject) => {
+      request(app)
+        .post(`/orders/${id}/pay`)
+        .set(auth)
+        .send({ cardNumber: "4999999999999999" })
+        .end((err, res) => (err ? reject(err) : resolve(res)));
+    });
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    const expired = await cancelExpiredOrders();
+    assert.deepEqual(expired, [id]);
+
+    const payResponse = await payPromise;
+    assert.equal(payResponse.status, 409);
+    assert.match(payResponse.body.error.message, /refunded/i);
+    assert.equal(paymentStub.refundAttempts.get("SIM-TEST-REF"), 1);
+
+    const row = await prisma.order.findUniqueOrThrow({ where: { id } });
+    assert.equal(row.status, "CANCELLED");
+
+    // المطابقة ترى الدفعة مسترجعة: تختم الطلب دون استرجاع إضافي
+    const summary = await reconcileOrders();
+    assert.equal(summary.refunded, 0);
+    assert.equal(paymentStub.refundAttempts.get("SIM-TEST-REF"), 1);
+    assert.ok((await prisma.order.findUniqueOrThrow({ where: { id } })).reconciledAt);
+  });
+
+  it("cancels and refunds a pending order whose reservation is no longer valid", async () => {
+    const token = await signToken("USER");
+    const auth = { Authorization: `Bearer ${token}` };
+    const created = await createOrderWith(token, [{ productId: PRODUCT_ID, quantity: 1 }]);
+    const id = created.body.order.id;
+
+    await request(app)
+      .post(`/orders/${id}/pay`)
+      .set(auth)
+      .send({ cardNumber: "4888888888888888" });
+    paymentStub.reservationValid.set(id, false);
+    await prisma.order.update({
+      where: { id },
+      data: { createdAt: new Date(Date.now() - 3 * 60 * 1000) },
+    });
+
+    const summary = await reconcileOrders();
+    assert.equal(summary.finalized, 0);
+    assert.equal(summary.cancelled, 1);
+    assert.equal(summary.refunded, 1);
+
+    const row = await prisma.order.findUniqueOrThrow({ where: { id } });
+    assert.equal(row.status, "CANCELLED");
+    assert.ok(row.reconciledAt);
+    assert.equal(paymentStub.refundAttempts.get("SIM-TEST-REF"), 1);
+  });
+
+  it("retries a reconciliation whose refund failed, without a second refund", async () => {
+    const token = await signToken("USER");
+    const auth = { Authorization: `Bearer ${token}` };
+    const created = await createOrderWith(token, [{ productId: PRODUCT_ID, quantity: 1 }]);
+    const id = created.body.order.id;
+
+    await request(app)
+      .post(`/orders/${id}/pay`)
+      .set(auth)
+      .send({ cardNumber: "4888888888888888" });
+    paymentStub.reservationValid.set(id, false);
+    paymentStub.failNextRefunds = 1;
+    await prisma.order.update({
+      where: { id },
+      data: { createdAt: new Date(Date.now() - 3 * 60 * 1000) },
+    });
+
+    const first = await reconcileOrders();
+    assert.equal(first.failed, 1);
+    let row = await prisma.order.findUniqueOrThrow({ where: { id } });
+    assert.equal(row.status, "CANCELLED");
+    assert.equal(row.reconciledAt, null);
+
+    const second = await reconcileOrders();
+    assert.equal(second.refunded, 1);
+    row = await prisma.order.findUniqueOrThrow({ where: { id } });
+    assert.ok(row.reconciledAt);
+    assert.equal(paymentStub.refundAttempts.get("SIM-TEST-REF"), 1);
   });
 
   it("concurrent checkouts on the same cart create exactly one order", async () => {

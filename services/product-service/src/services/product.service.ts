@@ -122,6 +122,23 @@ export async function releaseForOrder(orderId: string, db: Db = prisma) {
   }
 }
 
+// تأكيد صلاحية الحجز قبل إتمام دفعة معلّقة: كل بند له حجز قائم بالكمية المطلوبة
+export async function reservationsValid(
+  orderId: string,
+  items: { productId: string; quantity: number }[],
+): Promise<boolean> {
+  if (items.length === 0) return false;
+  const rows = await prisma.stockReservation.findMany({ where: { orderId } });
+  return items.every((item) => {
+    const row = rows.find((r) => r.productId === item.productId);
+    return Boolean(
+      row &&
+        (row.status === "RESERVED" || row.status === "CONFIRMED") &&
+        row.quantity >= item.quantity,
+    );
+  });
+}
+
 // ترتيب الأحداث غير مضمون بين الطوابير: إن وصل الدفع قبل الإنشاء نحجز ونؤكد مباشرة.
 // إن كان الحجز موجودًا مسبقًا نكتفي بتأكيده، فلا خصم مزدوج ولا حجز بلا تأكيد.
 export async function confirmOrReserveForOrder(

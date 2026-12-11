@@ -92,6 +92,24 @@ export const ordersExpiredTotal = new Counter({
   registers: [metricsRegistry],
 });
 
+export const reconciliationRunsTotal = new Counter({
+  name: "reconciliation_runs_total",
+  help: "Payment reconciliation sweeps executed",
+  registers: [metricsRegistry],
+});
+
+export const reconciliationFinalizedTotal = new Counter({
+  name: "reconciliation_finalized_total",
+  help: "Pending orders finalized from an approved payment",
+  registers: [metricsRegistry],
+});
+
+export const reconciliationFailuresTotal = new Counter({
+  name: "reconciliation_failures_total",
+  help: "Reconciliation attempts that will be retried",
+  registers: [metricsRegistry],
+});
+
 export const outboxEventsPublishedTotal = new Counter({
   name: "outbox_events_published_total",
   help: "Outbox events published to RabbitMQ",

@@ -405,6 +405,31 @@ describe("product-service", () => {
     assert.equal(reservation.status, "RELEASED");
   });
 
+  it("internal reservation check requires the service token and reflects release", async () => {
+    const product = await prisma.product.create({
+      data: { name: "Internal", priceCents: 1000, stock: 2 },
+    });
+    const orderId = randomUUID();
+    await reserveForOrder(orderId, [{ productId: product.id, quantity: 1 }]);
+    const body = { orderId, items: [{ productId: product.id, quantity: 1 }] };
+
+    const unauthorized = await request(app).post("/internal/reservations/check").send(body);
+    assert.equal(unauthorized.status, 401);
+
+    const valid = await request(app)
+      .post("/internal/reservations/check")
+      .set("x-internal-token", "test-internal-token")
+      .send(body);
+    assert.equal(valid.body.valid, true);
+
+    await releaseForOrder(orderId);
+    const released = await request(app)
+      .post("/internal/reservations/check")
+      .set("x-internal-token", "test-internal-token")
+      .send(body);
+    assert.equal(released.body.valid, false);
+  });
+
   it("rejects a garbage token", async () => {
     const res = await request(app)
       .post("/products")
