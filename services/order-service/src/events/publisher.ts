@@ -28,6 +28,7 @@ export interface OrderPaidEvent {
   event: "order.paid";
   orderId: string;
   userId: string;
+  items: { productId: string; quantity: number }[];
   occurredAt: string;
 }
 

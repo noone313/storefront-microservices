@@ -56,3 +56,9 @@ export const paymentsTotal = new Counter({
   labelNames: ["status"],
   registers: [metricsRegistry],
 });
+
+export const paymentsRefundedTotal = new Counter({
+  name: "payments_refunded_total",
+  help: "Approved payments reversed by checkout compensation",
+  registers: [metricsRegistry],
+});

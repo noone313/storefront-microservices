@@ -122,10 +122,37 @@ export async function releaseForOrder(orderId: string, db: Db = prisma) {
   }
 }
 
-// تأكيد البيع عند الدفع: الكمية تبقى مخصومة والحجز لا يعود قابلًا للتحرير
-export async function confirmForOrder(orderId: string, db: Db = prisma) {
-  await db.stockReservation.updateMany({
-    where: { orderId, status: "RESERVED" },
-    data: { status: "CONFIRMED" },
-  });
+// ترتيب الأحداث غير مضمون بين الطوابير: إن وصل الدفع قبل الإنشاء نحجز ونؤكد مباشرة.
+// إن كان الحجز موجودًا مسبقًا نكتفي بتأكيده، فلا خصم مزدوج ولا حجز بلا تأكيد.
+export async function confirmOrReserveForOrder(
+  orderId: string,
+  items: { productId: string; quantity: number }[],
+  db: Db = prisma,
+): Promise<string[]> {
+  const skipped: string[] = [];
+  for (const item of items) {
+    const confirmed = await db.stockReservation.updateMany({
+      where: { orderId, productId: item.productId, status: "RESERVED" },
+      data: { status: "CONFIRMED" },
+    });
+    if (confirmed.count === 1) continue;
+
+    const existing = await db.stockReservation.findUnique({
+      where: { orderId_productId: { orderId, productId: item.productId } },
+    });
+    if (existing) continue;
+
+    const result = await db.product.updateMany({
+      where: { id: item.productId, stock: { gte: item.quantity } },
+      data: { stock: { decrement: item.quantity } },
+    });
+    if (result.count === 0) {
+      skipped.push(item.productId);
+      continue;
+    }
+    await db.stockReservation.create({
+      data: { orderId, productId: item.productId, quantity: item.quantity, status: "CONFIRMED" },
+    });
+  }
+  return skipped;
 }

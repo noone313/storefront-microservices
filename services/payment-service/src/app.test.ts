@@ -140,6 +140,40 @@ describe("payment-service", () => {
     assert.equal(await prisma.payment.count(), 2);
   });
 
+  it("refunds an approved payment exactly once and rejects unknown or declined ones", async () => {
+    const auth = { Authorization: `Bearer ${await token()}` };
+    const approved = await request(app)
+      .post("/payments")
+      .set(auth)
+      .send({ amountCents: 4000, cardNumber: "4111111111111111" });
+    const reference = approved.body.payment.reference;
+
+    const refunded = await request(app).post("/payments/refund").set(auth).send({ reference });
+    assert.equal(refunded.status, 200);
+    assert.equal(refunded.body.payment.status, "REFUNDED");
+
+    const again = await request(app).post("/payments/refund").set(auth).send({ reference });
+    assert.equal(again.status, 200);
+    assert.equal(again.body.payment.status, "REFUNDED");
+    assert.equal(await prisma.payment.count(), 1);
+
+    const declined = await request(app)
+      .post("/payments")
+      .set(auth)
+      .send({ amountCents: 4000, cardNumber: "4000000000000000" });
+    const declinedRefund = await request(app)
+      .post("/payments/refund")
+      .set(auth)
+      .send({ reference: declined.body.payment.reference });
+    assert.equal(declinedRefund.status, 409);
+
+    const unknown = await request(app)
+      .post("/payments/refund")
+      .set(auth)
+      .send({ reference: "SIM-UNKNOWN" });
+    assert.equal(unknown.status, 404);
+  });
+
   it("GET /payments/:id returns the payment and 404 for unknown ids", async () => {
     const created = await request(app)
       .post("/payments")

@@ -6,6 +6,7 @@ import { app } from "./app";
 import { config } from "./config";
 import { prisma } from "./db";
 import { flushOutbox } from "./events/publisher";
+import { cancelExpiredOrders, PENDING_PAYMENT_TTL_MS } from "./services/order.service";
 
 // يجب أن يطابق المعرّف في src/test/setup.ts (خدمة المنتجات الوهمية)
 const PRODUCT_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -239,7 +240,7 @@ describe("order-service", () => {
     assert.match(out.body.order.paymentRef, /^SIM-/);
   });
 
-  it("checkout declines a card ending in 0000 without creating an order", async () => {
+  it("checkout declines a card ending in 0000 and compensates by cancelling the order", async () => {
     const token = await signToken("USER");
     const auth = { Authorization: `Bearer ${token}` };
 
@@ -251,10 +252,51 @@ describe("order-service", () => {
       .send({ cardNumber: "4000000000000000" });
     assert.equal(out.status, 402);
     assert.equal(out.body.error.message, "Payment declined by simulated gateway");
-    assert.equal(await prisma.order.count(), 0);
+
+    const orders = await prisma.order.findMany();
+    assert.equal(orders.length, 1);
+    assert.equal(orders[0].status, "CANCELLED");
+    assert.equal(await prisma.outboxEvent.count({ where: { type: "order.cancelled" } }), 1);
 
     const cart = await request(app).get("/cart").set(auth);
     assert.equal(cart.body.items.length, 1);
+  });
+
+  it("cancels pending orders past the payment deadline and leaves paid ones alone", async () => {
+    const token = await signToken("USER");
+    const auth = { Authorization: `Bearer ${token}` };
+
+    const stale = await request(app)
+      .post("/orders")
+      .set(auth)
+      .send({ items: [{ productId: PRODUCT_ID, quantity: 1 }] });
+    const staleId = stale.body.order.id;
+    await prisma.order.update({
+      where: { id: staleId },
+      data: { createdAt: new Date(Date.now() - PENDING_PAYMENT_TTL_MS - 60_000) },
+    });
+
+    const paid = await request(app)
+      .post("/orders")
+      .set(auth)
+      .send({ items: [{ productId: PRODUCT_ID, quantity: 1 }] });
+    const paidId = paid.body.order.id;
+    await request(app).post(`/orders/${paidId}/pay`).set(auth);
+    await prisma.order.update({
+      where: { id: paidId },
+      data: { createdAt: new Date(Date.now() - PENDING_PAYMENT_TTL_MS - 60_000) },
+    });
+
+    const cancelled = await cancelExpiredOrders();
+    assert.deepEqual(cancelled, [staleId]);
+
+    const staleRow = await prisma.order.findUniqueOrThrow({ where: { id: staleId } });
+    assert.equal(staleRow.status, "CANCELLED");
+    const paidRow = await prisma.order.findUniqueOrThrow({ where: { id: paidId } });
+    assert.equal(paidRow.status, "PAID");
+    assert.equal(await prisma.outboxEvent.count({ where: { type: "order.cancelled" } }), 1);
+
+    assert.deepEqual(await cancelExpiredOrders(), []);
   });
 
   it("concurrent checkouts on the same cart create exactly one order", async () => {

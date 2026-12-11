@@ -3,7 +3,7 @@ import { config } from "../config";
 import { prisma } from "../db";
 import { logger } from "../logger";
 import {
-  confirmForOrder,
+  confirmOrReserveForOrder,
   releaseForOrder,
   reserveForOrder,
 } from "../services/product.service";
@@ -29,6 +29,7 @@ export interface OrderCancelledEvent {
 export interface OrderPaidEvent {
   eventId: string;
   orderId: string;
+  items?: { productId: string; quantity: number }[];
 }
 
 const isDuplicateEvent = (err: unknown) => (err as { code?: string }).code === "P2002";
@@ -41,12 +42,22 @@ export async function handleOrderCreated(event: OrderCreatedEvent) {
   try {
     const skipped = await prisma.$transaction(async (tx) => {
       await tx.processedEvent.create({
-        data: { eventId: event.eventId, type: "order.created" },
+        data: { eventId: event.eventId, orderId: event.orderId, type: "order.created" },
+      });
+
+      // وصل الإلغاء أو الدفع قبل الإنشاء: لا حجز جديد
+      const cancelled = await tx.processedEvent.findFirst({
+        where: { orderId: event.orderId, type: "order.cancelled" },
+      });
+      if (cancelled) return [];
+
+      const paid = await tx.processedEvent.findFirst({
+        where: { orderId: event.orderId, type: "order.paid" },
       });
       return reserveForOrder(
         event.orderId,
         event.items ?? [],
-        event.status === "PAID" ? "CONFIRMED" : "RESERVED",
+        event.status === "PAID" || paid ? "CONFIRMED" : "RESERVED",
         tx,
       );
     });
@@ -69,7 +80,7 @@ export async function handleOrderCancelled(event: OrderCancelledEvent) {
   try {
     await prisma.$transaction(async (tx) => {
       await tx.processedEvent.create({
-        data: { eventId: event.eventId, type: "order.cancelled" },
+        data: { eventId: event.eventId, orderId: event.orderId, type: "order.cancelled" },
       });
       await releaseForOrder(event.orderId, tx);
     });
@@ -85,15 +96,24 @@ export async function handleOrderCancelled(event: OrderCancelledEvent) {
   }
 }
 
-// الدفع اللاحق يؤكد الحجز فقط، دون أي تغيير في الكمية
+// الدفع اللاحق يؤكد الحجز، وإن سبق حدث الإنشاء يحجز ويؤكد بنفسه
 export async function handleOrderPaid(event: OrderPaidEvent) {
   try {
-    await prisma.$transaction(async (tx) => {
+    const skipped = await prisma.$transaction(async (tx) => {
       await tx.processedEvent.create({
-        data: { eventId: event.eventId, type: "order.paid" },
+        data: { eventId: event.eventId, orderId: event.orderId, type: "order.paid" },
       });
-      await confirmForOrder(event.orderId, tx);
+
+      const cancelled = await tx.processedEvent.findFirst({
+        where: { orderId: event.orderId, type: "order.cancelled" },
+      });
+      if (cancelled) return [];
+
+      return confirmOrReserveForOrder(event.orderId, event.items ?? [], tx);
     });
+    if (skipped.length > 0) {
+      logger.warn({ orderId: event.orderId, skipped }, "insufficient stock while confirming a paid order");
+    }
     orderEventsProcessedTotal.inc({ event: "order.paid" });
   } catch (err) {
     if (isDuplicateEvent(err)) {

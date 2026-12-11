@@ -7,7 +7,6 @@ import { app } from "./app";
 import { config } from "./config";
 import { prisma } from "./db";
 import {
-  confirmForOrder,
   releaseForOrder,
   reserveForOrder,
 } from "./services/product.service";
@@ -315,7 +314,11 @@ describe("product-service", () => {
 
     const pendingOrder = randomUUID();
     await reserveForOrder(pendingOrder, [{ productId: product.id, quantity: 1 }]);
-    const paidEvent = { eventId: randomUUID(), orderId: pendingOrder };
+    const paidEvent = {
+      eventId: randomUUID(),
+      orderId: pendingOrder,
+      items: [{ productId: product.id, quantity: 1 }],
+    };
     await handleOrderPaid(paidEvent);
 
     const statuses = await prisma.stockReservation.findMany({ orderBy: { orderId: "asc" } });
@@ -325,6 +328,49 @@ describe("product-service", () => {
     await releaseForOrder(pendingOrder);
     const row = await prisma.product.findUniqueOrThrow({ where: { id: product.id } });
     assert.equal(row.stock, 2);
+  });
+
+  it("handles paid-before-created ordering without double deduction", async () => {
+    const product = await prisma.product.create({
+      data: { name: "OutOfOrder", priceCents: 1000, stock: 5 },
+    });
+    const orderId = randomUUID();
+    const items = [{ productId: product.id, quantity: 2 }];
+
+    await handleOrderPaid({ eventId: randomUUID(), orderId, items });
+    let row = await prisma.product.findUniqueOrThrow({ where: { id: product.id } });
+    assert.equal(row.stock, 3);
+
+    await handleOrderCreated({
+      eventId: randomUUID(),
+      orderId,
+      status: "PENDING",
+      items,
+    });
+    row = await prisma.product.findUniqueOrThrow({ where: { id: product.id } });
+    assert.equal(row.stock, 3);
+    const reservation = await prisma.stockReservation.findFirstOrThrow({ where: { orderId } });
+    assert.equal(reservation.status, "CONFIRMED");
+  });
+
+  it("handles cancelled-before-created ordering without reserving anything", async () => {
+    const product = await prisma.product.create({
+      data: { name: "CancelFirst", priceCents: 1000, stock: 5 },
+    });
+    const orderId = randomUUID();
+    const items = [{ productId: product.id, quantity: 2 }];
+
+    await handleOrderCancelled({ eventId: randomUUID(), orderId, items });
+    await handleOrderCreated({
+      eventId: randomUUID(),
+      orderId,
+      status: "PENDING",
+      items,
+    });
+
+    const row = await prisma.product.findUniqueOrThrow({ where: { id: product.id } });
+    assert.equal(row.stock, 5);
+    assert.equal(await prisma.stockReservation.count({ where: { orderId } }), 0);
   });
 
   it("consumers are idempotent per eventId", async () => {

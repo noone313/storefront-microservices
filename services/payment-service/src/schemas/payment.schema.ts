@@ -9,3 +9,7 @@ export const createPaymentSchema = z.object({
   expiry: z.string().max(10).optional(),
   cvv: z.string().max(4).optional(),
 });
+
+export const refundPaymentSchema = z.object({
+  reference: z.string().min(4).max(64),
+});

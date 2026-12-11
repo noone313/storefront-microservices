@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { config } from "../config";
 import { prisma } from "../db";
 import { AppError } from "../errors";
+import { logger } from "../logger";
 import { Prisma } from "../generated/prisma/client";
 import type {
   OrderCancelledEvent,
@@ -9,13 +10,19 @@ import type {
   OrderPaidEvent,
 } from "../events/publisher";
 import {
+  checkoutCompensationsTotal,
   ordersCancelledTotal,
   ordersCreatedTotal,
+  ordersExpiredTotal,
   ordersPaidTotal,
   paymentsDeclinedTotal,
 } from "../metrics";
 
 type ItemInput = { productId: string; quantity: number };
+
+// مهلة إتمام الدفع قبل إلغاء الطلب تلقائيًا وإعادة المخزون
+export const PENDING_PAYMENT_TTL_MS = 15 * 60 * 1000;
+export const EXPIRY_INTERVAL_MS = 60 * 1000;
 
 export async function fetchProduct(productId: string) {
   const res = await fetch(`${config.PRODUCT_SERVICE_URL}/products/${productId}`);
@@ -154,20 +161,30 @@ export async function requestPayment(
   return body.payment;
 }
 
+// تعويض الساغا: عكس دفعة معتمدة عبر خدمة الدفع
+export async function requestRefund(reference: string, authorization: string) {
+  const res = await fetch(`${config.PAYMENT_SERVICE_URL}/payments/refund`, {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization },
+    body: JSON.stringify({ reference }),
+  });
+  if (!res.ok) throw new AppError(502, "Payment service unavailable");
+}
+
 export async function payOrder(
   id: string,
   user: { id: string; role: string },
   card: SimulatedCardInput | undefined,
   authorization: string,
 ) {
-  const order = await prisma.order.findUnique({ where: { id } });
+  const order = await prisma.order.findUnique({ where: { id }, include: { items: true } });
   if (!order) throw new AppError(404, "Order not found");
   if (order.userId !== user.id && user.role !== "ADMIN") {
     throw new AppError(403, "Forbidden");
   }
   // إعادة المحاولة بعد نجاح سابق آمنة: نعيد الطلب نفسه دون سحب جديد
   if (order.status === "PAID") {
-    return prisma.order.findUniqueOrThrow({ where: { id }, include: { items: true } });
+    return order;
   }
   if (order.status !== "PENDING") throw new AppError(409, "Order cannot be paid");
 
@@ -191,6 +208,7 @@ export async function payOrder(
       event: "order.paid",
       orderId: id,
       userId: order.userId,
+      items: order.items.map((i) => ({ productId: i.productId, quantity: i.quantity })),
       occurredAt: new Date().toISOString(),
     };
     await tx.outboxEvent.create({
@@ -203,6 +221,24 @@ export async function payOrder(
   if (!paidOrder) {
     const current = await prisma.order.findUniqueOrThrow({ where: { id }, include: { items: true } });
     if (current.status === "PAID") return current;
+    if (current.status === "CANCELLED") {
+      // سباق نادر: سُحب المبلغ ثم أُلغي الطلب؛ نعكس الدفعة كتعويض
+      let refunded = false;
+      try {
+        await requestRefund(payment.reference, authorization);
+        checkoutCompensationsTotal.inc();
+        refunded = true;
+      } catch (err) {
+        logger.error(
+          { err, orderId: id, paymentRef: payment.reference },
+          "payment refund failed after cancelled order",
+        );
+      }
+      throw new AppError(
+        409,
+        refunded ? "Order was cancelled; payment refunded" : "Order was cancelled; refund pending",
+      );
+    }
     throw new AppError(409, "Order cannot be paid");
   }
 
@@ -244,4 +280,47 @@ export async function cancelOrder(id: string, user: { id: string; role: string }
     ordersCancelledTotal.inc();
     return order;
   });
+}
+
+// مهمة الانتهاء: إلغاء الطلبات غير المدفوعة بعد المهلة، فيتحرر الحجز عبر order.cancelled
+export async function cancelExpiredOrders(now: Date = new Date()): Promise<string[]> {
+  const cutoff = new Date(now.getTime() - PENDING_PAYMENT_TTL_MS);
+  const stale = await prisma.order.findMany({
+    where: { status: "PENDING", createdAt: { lt: cutoff } },
+    include: { items: true },
+    orderBy: { createdAt: "asc" },
+    take: 50,
+  });
+
+  const cancelled: string[] = [];
+  for (const order of stale) {
+    const done = await prisma.$transaction(async (tx) => {
+      const result = await tx.order.updateMany({
+        where: { id: order.id, status: "PENDING", createdAt: { lt: cutoff } },
+        data: { status: "CANCELLED" },
+      });
+      if (result.count === 0) return false;
+
+      const eventId = randomUUID();
+      const payload: OrderCancelledEvent = {
+        eventId,
+        event: "order.cancelled",
+        orderId: order.id,
+        userId: order.userId,
+        items: order.items.map((i) => ({ productId: i.productId, quantity: i.quantity })),
+        occurredAt: new Date().toISOString(),
+      };
+      await tx.outboxEvent.create({
+        data: { id: eventId, type: "order.cancelled", payload: payload as unknown as Prisma.InputJsonValue },
+      });
+      return true;
+    });
+
+    if (done) {
+      cancelled.push(order.id);
+      ordersCancelledTotal.inc();
+      ordersExpiredTotal.inc();
+    }
+  }
+  return cancelled;
 }

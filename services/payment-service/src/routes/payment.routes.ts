@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { createPaymentSchema } from "../schemas/payment.schema";
+import { createPaymentSchema, refundPaymentSchema } from "../schemas/payment.schema";
 import * as paymentService from "../services/payment.service";
 import { authenticate } from "../middlewares/authenticate";
 
@@ -13,6 +13,16 @@ paymentRouter.post("/", authenticate, async (req, res, next) => {
   try {
     const data = createPaymentSchema.parse(req.body ?? {});
     res.status(201).json({ payment: await paymentService.createPayment(data) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// داخلي: تستخدمه خدمة الطلبات للتعويض فقط، وغير مكشوف عبر البوابة
+paymentRouter.post("/refund", authenticate, async (req, res, next) => {
+  try {
+    const { reference } = refundPaymentSchema.parse(req.body ?? {});
+    res.json({ payment: await paymentService.refundPayment(reference) });
   } catch (err) {
     next(err);
   }

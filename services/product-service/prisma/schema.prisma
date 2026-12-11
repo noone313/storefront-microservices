@@ -24,9 +24,11 @@ model Product {
 
 model ProcessedEvent {
   eventId     String   @id @map("event_id")
+  orderId     String?  @map("order_id")
   type        String
   processedAt DateTime @default(now()) @map("processed_at")
 
+  @@index([orderId, type])
   @@map("processed_events")
 }
 

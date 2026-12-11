@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { prisma } from "../db";
 import { AppError } from "../errors";
-import { paymentsTotal } from "../metrics";
+import { paymentsRefundedTotal, paymentsTotal } from "../metrics";
 
 export interface CardInput {
   cardNumber?: string;
@@ -44,4 +44,24 @@ export async function getPayment(id: string) {
   const payment = await prisma.payment.findUnique({ where: { id } });
   if (!payment) throw new AppError(404, "Payment not found");
   return payment;
+}
+
+// تعويض الساغا: عكس دفعة معتمدة مرة واحدة فقط، والإعادة آمنة
+export async function refundPayment(reference: string) {
+  const payment = await prisma.payment.findUnique({ where: { reference } });
+  if (!payment) throw new AppError(404, "Payment not found");
+  if (payment.status === "REFUNDED") return payment;
+  if (payment.status !== "APPROVED") {
+    throw new AppError(409, "Only approved payments can be refunded");
+  }
+
+  const updated = await prisma.payment.updateMany({
+    where: { id: payment.id, status: "APPROVED" },
+    data: { status: "REFUNDED" },
+  });
+  if (updated.count === 0) {
+    return prisma.payment.findUniqueOrThrow({ where: { id: payment.id } });
+  }
+  paymentsRefundedTotal.inc();
+  return prisma.payment.findUniqueOrThrow({ where: { id: payment.id } });
 }

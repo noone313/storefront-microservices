@@ -1,9 +1,14 @@
 import { prisma } from "../db";
 import { AppError } from "../errors";
+import { logger } from "../logger";
 import { Prisma } from "../generated/prisma/client";
-import { createOrder, fetchProduct, requestPayment } from "./order.service";
+import {
+  cancelOrder,
+  createOrder,
+  fetchProduct,
+  payOrder,
+} from "./order.service";
 import type { SimulatedCardInput } from "./order.service";
-import { paymentsDeclinedTotal } from "../metrics";
 
 export async function listCart(userId: string) {
   const items = await prisma.cartItem.findMany({
@@ -104,45 +109,55 @@ export async function checkout(
       ? prisma.checkoutRequest.deleteMany({ where: { userId: user.id, key: idempotencyKey } })
       : Promise.resolve();
 
+  // 1) الطلب أولًا: مرساة الساغا، والمخزون يُحجز عبر order.created
+  let order;
   try {
-    // قرار الدفع من خدمة الدفع بعد الحجز، فلا يُنشأ طلب عند بطاقة مرفوضة
-    let payment;
-    if (card?.cardNumber) {
-      const lines = await Promise.all(
-        items.map(async (item) => {
-          const product = await fetchProduct(item.productId);
-          if (product.stock < item.quantity) throw new AppError(409, "Insufficient stock");
-          return product.priceCents * item.quantity;
-        }),
-      );
-      const totalCents = lines.reduce((sum, line) => sum + line, 0);
-      payment = await requestPayment(totalCents, undefined, card, authorization);
-      if (payment.status !== "APPROVED") {
-        paymentsDeclinedTotal.inc();
-        throw new AppError(402, "Payment declined by simulated gateway");
-      }
-    }
-
-    const order = await createOrder(
-      user.id,
-      items,
-      payment ? { paymentRef: payment.reference } : {},
-    );
-    const response = { order, paid: Boolean(payment) };
-
-    if (idempotencyKey) {
-      await prisma.checkoutRequest.update({
-        where: { userId_key: { userId: user.id, key: idempotencyKey } },
-        data: { status: "COMPLETED", response: response as unknown as Prisma.InputJsonValue },
-      });
-    }
-    return response;
+    order = await createOrder(user.id, items);
   } catch (err) {
-    // فشل الدفع أو إنشاء الطلب: تعود البنود للسلة ويُحرر مفتاح الإعادة
     await restoreCart().catch(() => {});
     await releaseKey().catch(() => {});
     throw err;
   }
+
+  let response: { order: unknown; paid: boolean; paymentPending?: boolean };
+
+  if (card?.cardNumber) {
+    try {
+      // 2) الدفع مرتبط بالطلب: القيد الفريد يجعل الإعادة آمنة
+      const paidOrder = await payOrder(order.id, user, card, authorization);
+      response = { order: paidOrder, paid: true };
+    } catch (err) {
+      if (err instanceof AppError && err.statusCode === 402) {
+        // 3) رفض البطاقة: تعويض = إلغاء الطلب (يحرر الحجز) وإرجاع السلة
+        try {
+          await cancelOrder(order.id, user);
+        } catch (cancelErr) {
+          logger.error({ cancelErr, orderId: order.id }, "checkout decline compensation failed");
+        }
+        await restoreCart().catch(() => {});
+        await releaseKey().catch(() => {});
+        throw err;
+      }
+
+      const unresolved =
+        (err instanceof AppError && err.statusCode === 502) || err instanceof TypeError;
+      if (!unresolved) throw err;
+
+      // نتيجة الدفع غير محسومة: الطلب يبقى PENDING والحجز قائم، والعميل يعيد الدفع لاحقًا
+      logger.warn({ err, orderId: order.id }, "checkout payment unresolved; order kept pending");
+      response = { order, paid: false, paymentPending: true };
+    }
+  } else {
+    response = { order, paid: false };
+  }
+
+  if (idempotencyKey) {
+    await prisma.checkoutRequest.update({
+      where: { userId_key: { userId: user.id, key: idempotencyKey } },
+      data: { status: "COMPLETED", response: response as unknown as Prisma.InputJsonValue },
+    });
+  }
+  return response;
 }
 
 // نفس المفتاح يعيد نفس الاستجابة بدل شراء جديد

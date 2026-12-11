@@ -80,6 +80,18 @@ export const paymentsDeclinedTotal = new Counter({
   registers: [metricsRegistry],
 });
 
+export const checkoutCompensationsTotal = new Counter({
+  name: "checkout_compensations_total",
+  help: "Approved payments refunded because the order could not be completed",
+  registers: [metricsRegistry],
+});
+
+export const ordersExpiredTotal = new Counter({
+  name: "orders_expired_total",
+  help: "Unpaid orders cancelled by the payment deadline sweeper",
+  registers: [metricsRegistry],
+});
+
 export const outboxEventsPublishedTotal = new Counter({
   name: "outbox_events_published_total",
   help: "Outbox events published to RabbitMQ",
