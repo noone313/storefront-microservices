@@ -1,3 +1,4 @@
+import "./tracing";
 import { app } from "./app";
 import { config } from "./config";
 import { prisma } from "./db";

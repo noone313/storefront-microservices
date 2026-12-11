@@ -69,11 +69,16 @@ services:
       - ./services/auth-service/.env
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/auth_db?schema=public
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+      OTEL_SERVICE_NAME: auth-service
+      OTEL_TRACES_SAMPLER: parentbased_always_on
     depends_on:
       postgres:
         condition: service_healthy
       auth-migrate:
         condition: service_completed_successfully
+      otel-collector:
+        condition: service_started
 
   product-migrate:
     build:
@@ -103,6 +108,9 @@ services:
       AUTH_JWKS_URL: http://auth-service:3001/.well-known/jwks.json
       RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672
       REDIS_URL: redis://redis:6379
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+      OTEL_SERVICE_NAME: product-service
+      OTEL_TRACES_SAMPLER: parentbased_always_on
     depends_on:
       postgres:
         condition: service_healthy
@@ -114,6 +122,8 @@ services:
         condition: service_completed_successfully
       auth-service:
         condition: service_healthy
+      otel-collector:
+        condition: service_started
 
   payment-migrate:
     build:
@@ -141,6 +151,9 @@ services:
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/payment_db?schema=public
       AUTH_JWKS_URL: http://auth-service:3001/.well-known/jwks.json
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+      OTEL_SERVICE_NAME: payment-service
+      OTEL_TRACES_SAMPLER: parentbased_always_on
     depends_on:
       postgres:
         condition: service_healthy
@@ -148,6 +161,8 @@ services:
         condition: service_completed_successfully
       auth-service:
         condition: service_healthy
+      otel-collector:
+        condition: service_started
 
   order-migrate:
     build:
@@ -178,6 +193,9 @@ services:
       PRODUCT_SERVICE_URL: http://product-service:3002
       PAYMENT_SERVICE_URL: http://payment-service:3004
       RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+      OTEL_SERVICE_NAME: order-service
+      OTEL_TRACES_SAMPLER: parentbased_always_on
     depends_on:
       postgres:
         condition: service_healthy
@@ -191,6 +209,8 @@ services:
         condition: service_healthy
       payment-service:
         condition: service_healthy
+      otel-collector:
+        condition: service_started
 
   gateway:
     build:
@@ -253,9 +273,31 @@ services:
     depends_on:
       prometheus:
         condition: service_started
+      tempo:
+        condition: service_started
+
+  # تخزين التتبعات: داخلي فقط، بلا منفذ منشور
+  tempo:
+    image: grafana/tempo:2.6.1
+    container_name: ecommerce-tempo
+    command: ["-config.file=/etc/tempo.yml"]
+    volumes:
+      - ./infra/observability/tempo/tempo.yml:/etc/tempo.yml:ro
+      - tempo_data:/var/tempo
+
+  # مستقبل OTLP من الخدمات ومُصدِّر إلى Tempo: داخلي فقط
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.120.0
+    container_name: ecommerce-otel-collector
+    volumes:
+      - ./infra/observability/otel/collector.yml:/etc/otelcol-contrib/config.yaml:ro
+    depends_on:
+      tempo:
+        condition: service_started
 
 volumes:
   postgres_data:
   redis_data:
   prometheus_data:
   grafana_data:
+  tempo_data:

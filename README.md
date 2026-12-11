@@ -15,7 +15,9 @@
 | `gateway` | بوابة API موحدة (nginx) تعيد توجيه المسارات إلى الخدمات | ✅ جاهزة |
 | `redis` | كاش قائمة المنتجات (داخلي، بلا منفذ منشور) | ✅ جاهزة |
 | `prometheus` | جمع المقاييس من الخدمات كل 10 ثوانٍ | ✅ جاهزة |
-| `grafana` | لوحات مراقبة جاهزة تُهيّأ تلقائيًا | ✅ جاهزة |
+| `grafana` | لوحات مراقبة + Tempo للتتبعات، تُهيّأ تلقائيًا | ✅ جاهزة |
+| `otel-collector` | استقبال OTLP وتصديره إلى Tempo (داخلي) | ✅ جاهزة |
+| `tempo` | تخزين التتبعات الموزعة (داخلي) | ✅ جاهزة |
 
 ## البنية
 
@@ -24,7 +26,7 @@
 ├── docker-compose.yml        # PostgreSQL 16 (5433) + RabbitMQ (5672 / 15672) + Redis (داخلي) + البوابة (8080) + Prometheus (9090) + Grafana (3000)
 ├── infra/postgres/init/      # إنشاء قواعد الخدمات
 ├── infra/gateway/            # إعداد nginx للبوابة
-├── infra/observability/      # إعداد Prometheus ولوحات Grafana
+├── infra/observability/      # Prometheus وGrafana وOTel Collector وTempo
 └── services/
     ├── auth-service/         # Express 5 + Prisma 7
     │   ├── prisma/           # Schema + Migrations
@@ -334,6 +336,23 @@ npm test
 - إعدادات المجلد: `infra/observability/`.
 
 الصفحات والأسرار الخاصة بلوحات الإدارة تفترض بيئة محلية؛ في الإنتاج تُوضع خلف مصادقة.
+
+## التتبع الموزع (OpenTelemetry) — المرحلة الأولى
+
+```
+الخدمات (SDK) → OTel Collector (OTLP 4318) → Tempo → Grafana
+```
+
+- SDK في الخدمات الأربع يبدأ قبل تحميل Express، ويشمل تلقائيًا: HTTP خادمًا وعميلًا، ميدلوير Express، استعلامات PostgreSQL عبر سائق Prisma، ورسائل RabbitMQ ناشرًا ومستهلكًا، وRedis.
+- سياق W3C `traceparent` ينتقل بين الخدمات عبر HTTP، والبوابة (nginx) تمرّره كما هو عبر `traceparent`/`tracestate` دون توليد span بعد (هذه المرحلة الثانية).
+- العينة 100% في التطوير عبر `OTEL_TRACES_SAMPLER=parentbased_always_on` وقابلة للضبط في الإنتاج بمتغيرات `OTEL_TRACES_SAMPLER`.
+- Collector وTempo **داخليان فقط** بلا منافذ منشورة؛ Grafana تقرأ Tempo عبر مصدر بيانات مُهيّأ تلقائيًا.
+- لا تُسجَّل أجسام الطلبات/الردود ولا رؤوس المصادقة. استعلامات SQL تظهر بمعاملاتها المرقّمة (`$1`) دون القيم، ورابط الوسيط تُقنّع كلمة سره.
+- رسائل RabbitMQ تحمل السياق، فتظهر `CONSUMER` spans ضمن نفس الـ Trace بجانب ناشرها.
+
+**التحقق الحي:** عملية شراء واحدة أنتجت Trace واحدًا يضم 139 span عبر أربع خدمات (order، product، payment، auth عبر JWKS)، مع spans لاستعلامات الصفوف والرسائل. البحث عن Trace ID متاح: `http://tempo:3200` داخليًا، أو عبر Grafana ← Explore ← Tempo.
+
+**المتبقي في المراحل التالية:** span للبوابة نفسها، مراجعة سياق الرسائل المعاد تسليمها وDLQ، ربط `trace_id` بسجلات Pino، ولوحة رحلة الطلب والانتقال من Trace إلى Logs.
 
 ## الأمان
 
