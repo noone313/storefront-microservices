@@ -110,6 +110,13 @@ export const reconciliationFailuresTotal = new Counter({
   registers: [metricsRegistry],
 });
 
+export const reconciliationBacklogOrders = new Gauge({
+  name: "reconciliation_backlog_orders",
+  help: "Orders past the reconciliation horizon that still need attention",
+  labelNames: ["status"],
+  registers: [metricsRegistry],
+});
+
 export const outboxEventsPublishedTotal = new Counter({
   name: "outbox_events_published_total",
   help: "Outbox events published to RabbitMQ",

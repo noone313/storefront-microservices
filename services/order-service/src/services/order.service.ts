@@ -16,6 +16,7 @@ import {
   ordersExpiredTotal,
   ordersPaidTotal,
   paymentsDeclinedTotal,
+  reconciliationBacklogOrders,
   reconciliationFailuresTotal,
   reconciliationFinalizedTotal,
   reconciliationRunsTotal,
@@ -409,6 +410,18 @@ async function markReconciled(orderId: string) {
   });
 }
 
+// ما تجاوز النطاق لا يُنسى: يُعدّ ويظهر كمقياس وتنبيه في اللوحات
+export async function countReconciliationBacklog(now: Date = new Date()) {
+  const cutoff = new Date(now.getTime() - RECONCILE_HORIZON_MS);
+  const [pending, cancelled] = await prisma.$transaction([
+    prisma.order.count({ where: { status: "PENDING", createdAt: { lt: cutoff } } }),
+    prisma.order.count({
+      where: { status: "CANCELLED", reconciledAt: null, createdAt: { lt: cutoff } },
+    }),
+  ]);
+  return { pending, cancelled };
+}
+
 export interface ReconciliationSummary {
   checked: number;
   finalized: number;
@@ -489,5 +502,13 @@ export async function reconcileOrders(
   }
 
   reconciliationRunsTotal.inc();
+
+  const backlog = await countReconciliationBacklog(now);
+  reconciliationBacklogOrders.set({ status: "PENDING" }, backlog.pending);
+  reconciliationBacklogOrders.set({ status: "CANCELLED" }, backlog.cancelled);
+  if (backlog.pending + backlog.cancelled > 0) {
+    logger.warn({ backlog }, "orders past the reconciliation horizon need attention");
+  }
+
   return summary;
 }

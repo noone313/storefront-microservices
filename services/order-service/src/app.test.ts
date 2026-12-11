@@ -8,7 +8,9 @@ import { prisma } from "./db";
 import { flushOutbox } from "./events/publisher";
 import {
   cancelExpiredOrders,
+  countReconciliationBacklog,
   PENDING_PAYMENT_TTL_MS,
+  RECONCILE_HORIZON_MS,
   reconcileOrders,
 } from "./services/order.service";
 import { paymentStub, resetPaymentStub } from "./test/setup";
@@ -427,6 +429,39 @@ describe("order-service", () => {
     row = await prisma.order.findUniqueOrThrow({ where: { id } });
     assert.ok(row.reconciledAt);
     assert.equal(paymentStub.refundAttempts.get("SIM-TEST-REF"), 1);
+  });
+
+  it("counts orders beyond the reconciliation horizon as backlog", async () => {
+    const token = await signToken("USER");
+    const oldCutoff = new Date(Date.now() - RECONCILE_HORIZON_MS - 60_000);
+
+    const stalePending = await createOrderWith(token, [{ productId: PRODUCT_ID, quantity: 1 }]);
+    await prisma.order.update({
+      where: { id: stalePending.body.order.id },
+      data: { createdAt: oldCutoff },
+    });
+
+    await createOrderWith(token, [{ productId: PRODUCT_ID, quantity: 1 }]);
+
+    const staleCancelled = await createOrderWith(token, [{ productId: PRODUCT_ID, quantity: 1 }]);
+    await request(app)
+      .post(`/orders/${staleCancelled.body.order.id}/cancel`)
+      .set("Authorization", `Bearer ${token}`);
+    await prisma.order.update({
+      where: { id: staleCancelled.body.order.id },
+      data: { createdAt: oldCutoff },
+    });
+
+    const reconciled = await createOrderWith(token, [{ productId: PRODUCT_ID, quantity: 1 }]);
+    await request(app)
+      .post(`/orders/${reconciled.body.order.id}/cancel`)
+      .set("Authorization", `Bearer ${token}`);
+    await prisma.order.update({
+      where: { id: reconciled.body.order.id },
+      data: { createdAt: oldCutoff, reconciledAt: new Date() },
+    });
+
+    assert.deepEqual(await countReconciliationBacklog(), { pending: 1, cancelled: 1 });
   });
 
   it("concurrent checkouts on the same cart create exactly one order", async () => {
