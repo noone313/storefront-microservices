@@ -65,6 +65,7 @@ jobs:
           AUTH_JWKS_URL=http://127.0.0.1:3999/.well-known/jwks.json
           TEST_JWKS_PORT=3999
           TEST_RABBITMQ_URL=amqp://guest:guest@127.0.0.1:5672
+          INTERNAL_API_TOKEN=test-internal-token
           EOF
           cat > services/order-service/.env.test <<'EOF'
           NODE_ENV=test
@@ -80,6 +81,7 @@ jobs:
           PAYMENT_SERVICE_URL=http://127.0.0.1:4004
           TEST_PAYMENT_PORT=4004
           RABBITMQ_URL=amqp://guest:guest@127.0.0.1:5999
+          INTERNAL_API_TOKEN=test-internal-token
           EOF
           cat > services/payment-service/.env.test <<'EOF'
           NODE_ENV=test
@@ -90,6 +92,7 @@ jobs:
           JWT_AUDIENCE=ecommerce-api
           AUTH_JWKS_URL=http://127.0.0.1:4003/.well-known/jwks.json
           TEST_JWKS_PORT=4003
+          INTERNAL_API_TOKEN=test-internal-token
           EOF
 
       - name: Test auth-service
