@@ -16,8 +16,12 @@ import {
   traceConsume,
 } from "../messaging-tracing";
 import {
+  consumerFailuresTotal,
+  deadLetteredTotal,
   duplicateEventsIgnoredTotal,
   orderEventsProcessedTotal,
+  queueDepth,
+  retryScheduledTotal,
 } from "../metrics";
 
 export interface OrderCreatedEvent {
@@ -197,6 +201,7 @@ function publishRetry(
   headers["x-origin-traceparent"] =
     typeof previousOrigin === "string" ? previousOrigin : currentTraceparent();
   headers["x-retries"] = nextAttempt;
+  retryScheduledTotal.inc({ queue: target.queue });
 
   const span = producerSpan("schedule retry", {
     "messaging.destination.name": `${target.queue}.retry`,
@@ -227,6 +232,7 @@ function publishDeadLetter(
     typeof previousOrigin === "string" ? previousOrigin : currentTraceparent();
   headers["x-original-queue"] = queue;
   headers["x-error"] = reason;
+  deadLetteredTotal.inc({ queue });
 
   const span = producerSpan("dead-letter", {
     "messaging.destination.name": dlq,
@@ -289,6 +295,7 @@ async function consume(
             );
           } catch (err) {
             // لا ACK قبل نجاح المعاملة؛ الفشل إما إعادة متأخرة محدودة أو عزل نهائي
+            consumerFailuresTotal.inc({ queue: target.queue });
             const attempts = retryCount(msg);
             if (isRetryable(err) && attempts < options.maxRetries) {
               logger.warn(
@@ -370,8 +377,28 @@ async function runSession(
       await consume(channel, target, retryOptions, `${target.queue}.dlq`);
     }
 
+    // عمق الطوابير الحقيقي: الرئيسية + الإعادة + الميتة، كل 15 ثانية
+    const watchedQueues = targets.flatMap((target) => [
+      target.queue,
+      `${target.queue}.retry`,
+      `${target.queue}.dlq`,
+    ]);
+    const updateDepths = async () => {
+      for (const queue of watchedQueues) {
+        try {
+          const info = await channel.checkQueue(queue);
+          queueDepth.set({ queue }, info.messageCount);
+        } catch {
+          // الطابور قد يُعاد بناؤه بعد انقطاع: نتركه للدورة التالية
+        }
+      }
+    };
+    await updateDepths();
+    const depthTimer = setInterval(() => void updateDepths(), 15_000);
+
     options.onReady?.();
     await new Promise<void>((resolve) => connection.once("close", () => resolve()));
+    clearInterval(depthTimer);
   } finally {
     await connection.close().catch(() => {});
   }

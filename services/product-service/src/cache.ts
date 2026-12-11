@@ -1,7 +1,28 @@
 import { createClient, type RedisClientType } from "redis";
 import { config } from "./config";
 import { logger } from "./logger";
-import { cacheHitsTotal, cacheMissesTotal } from "./metrics";
+import {
+  cacheHitsTotal,
+  cacheMissesTotal,
+  redisCommandDuration,
+  redisErrorsTotal,
+} from "./metrics";
+
+const commandStart = () => process.hrtime.bigint();
+
+async function timed<T>(command: string, start: bigint, fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (err) {
+    redisErrorsTotal.inc({ command });
+    throw err;
+  } finally {
+    redisCommandDuration.observe(
+      { command },
+      Number(process.hrtime.bigint() - start) / 1e9,
+    );
+  }
+}
 
 let client: RedisClientType | undefined;
 let connecting: Promise<void> | undefined;
@@ -39,7 +60,7 @@ export async function cacheGetJson<T>(key: string): Promise<T | undefined> {
   try {
     const c = await getClient();
     if (!c) return undefined;
-    const raw = await c.get(key);
+    const raw = await timed("get", commandStart(), () => c.get(key));
     if (raw) {
       cacheHitsTotal.inc();
       return JSON.parse(raw) as T;
@@ -56,7 +77,9 @@ export async function cacheSetJson(key: string, value: unknown, ttlSeconds: numb
   try {
     const c = await getClient();
     if (!c) return;
-    await c.set(key, JSON.stringify(value), { EX: ttlSeconds });
+    await timed("set", commandStart(), () =>
+      c.set(key, JSON.stringify(value), { EX: ttlSeconds }),
+    );
   } catch (err) {
     logger.warn({ err, key }, "cache write failed");
   }
@@ -67,7 +90,7 @@ export async function productsListVersion(): Promise<number> {
   try {
     const c = await getClient();
     if (!c) return 0;
-    const value = await c.get("products:version");
+    const value = await timed("get", commandStart(), () => c.get("products:version"));
     return Number(value ?? 0) || 0;
   } catch {
     return 0;
@@ -78,7 +101,7 @@ export async function invalidateProductsCache() {
   try {
     const c = await getClient();
     if (!c) return;
-    await c.incr("products:version");
+    await timed("incr", commandStart(), () => c.incr("products:version"));
   } catch (err) {
     logger.warn({ err }, "cache invalidation failed");
   }

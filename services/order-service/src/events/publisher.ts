@@ -2,7 +2,11 @@ import amqp, { ConfirmChannel } from "amqplib";
 import { config } from "../config";
 import { prisma } from "../db";
 import { publishWithProducerSpan } from "../messaging-tracing";
-import { outboxEventsPublishedTotal, outboxPendingEvents } from "../metrics";
+import {
+  outboxEventsPublishedTotal,
+  outboxPendingEvents,
+  outboxPublishFailuresTotal,
+} from "../metrics";
 
 export interface OrderCreatedEvent {
   eventId: string;
@@ -102,6 +106,7 @@ async function flushOnce() {
     try {
       await publish(row.type, row.payload);
     } catch (err) {
+      outboxPublishFailuresTotal.inc();
       await prisma.outboxEvent.update({
         where: { id: row.id },
         data: { attempts: { increment: 1 } },

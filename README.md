@@ -339,6 +339,21 @@ npm test
 
 الصفحات والأسرار الخاصة بلوحات الإدارة تفترض بيئة محلية؛ في الإنتاج تُوضع خلف مصادقة.
 
+## لوحة الأداء والرحلة
+
+لوحة ثانية تُهيّأ تلقائيًا: «Storefront — الأداء والرحلة» (uid: `storefront-journey`)، وكل قيمها استعلامات Prometheus فعلية:
+
+- P95 وP99 لزمن الاستجابة، معدل الطلبات، ونسبة أخطاء 5xx.
+- معدل الطلبات وزمن الاستجابة P95/P99 لكل خدمة، وأخطاء 5xx لكل خدمة.
+- زمن PostgreSQL P95 لكل خدمة/نموذج عبر `db_query_duration_seconds` (يُقاس بامتداد Prisma دون تسجيل SQL أو قيمه)، وأخطاء قاعدة البيانات.
+- زمن أوامر Redis عبر `redis_command_duration_seconds`.
+- عمق طوابير RabbitMQ (الرئيسية والإعادة والميتة) عبر `rabbitmq_queue_depth` (يقيسها المستهلك بـ`checkQueue` كل 15 ثانية).
+- فشل المستهلك، الإعادة المجدولة، والعزل: `consumer_processing_failures_total`، `consumer_retries_scheduled_total`، `consumer_dead_lettered_total`.
+- Outbox: المعلّق، المنشور/دقيقة، والفشل عبر `outbox_publish_failures_total`.
+- المطابقة: backlog وفشل المطابقة، وتدفق الطلبات، ونتائج الدفع والاسترجاع.
+
+ملاحظة: زمن البوابة نفسها غير موجود في Prometheus (لا مُصدِّر لـnginx بعد)؛ تُغطى الخدمات الداخلية بمقاييسها، ويظهر زمن البوابة كسبان في Tempo.
+
 ## التتبع الموزع (OpenTelemetry)
 
 ```
