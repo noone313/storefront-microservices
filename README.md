@@ -18,6 +18,8 @@
 | `grafana` | لوحات مراقبة + Tempo للتتبعات، تُهيّأ تلقائيًا | ✅ جاهزة |
 | `otel-collector` | استقبال OTLP وتصديره إلى Tempo (داخلي) | ✅ جاهزة |
 | `tempo` | تخزين التتبعات الموزعة (داخلي) | ✅ جاهزة |
+| `loki` | تخزين السجلات (داخلي) | ✅ جاهزة |
+| `alloy` | جمع سجلات الحاويات وإرسالها إلى Loki (داخلي) | ✅ جاهزة |
 
 ## البنية
 
@@ -26,7 +28,7 @@
 ├── docker-compose.yml        # PostgreSQL 16 (5433) + RabbitMQ (5672 / 15672) + Redis (داخلي) + البوابة (8080) + Prometheus (9090) + Grafana (3000)
 ├── infra/postgres/init/      # إنشاء قواعد الخدمات
 ├── infra/gateway/            # إعداد nginx للبوابة
-├── infra/observability/      # Prometheus وGrafana وOTel Collector وTempo
+├── infra/observability/      # Prometheus وGrafana وOTel Collector وTempo وLoki وAlloy
 └── services/
     ├── auth-service/         # Express 5 + Prisma 7
     │   ├── prisma/           # Schema + Migrations
@@ -368,9 +370,9 @@ node scripts/verify-gateway-tracing.mjs   # يتطلب الحزمة قيد ال�
 **السجلات المترابطة (Pino + Loki):**
 - كل سجل يحمل `trace_id` و`span_id` من سياق OpenTelemetry النشط عبر `mixin`، ويشمل ذلك سجلات الطلبات في Pino-HTTP والمستهلكين والمحاولات والسكربتات. عند غياب التتبع لا تُضاف معرفات وهمية.
 - `requestId` يبقى في الطلبات، و`orderId` يُسجَّل عند معالجة الأحداث؛ لا تُسجَّل أجسام أو رؤوس حساسة.
-- Promtail يقرأ سجلات الحاويات ويرسلها إلى Loki داخليًا، بوسم `service_name` مطابق لاسم الخدمة في التتبع (`auth-service`…`gateway`). لا يُوضع `trace_id` كوسم حتى لا تتضخم الفهارس، بل يبقى داخل السطر.
+- Grafana Alloy يجمع سجلات الحاويات ويرسلها إلى Loki داخليًا، بوسم `service_name` مطابق لاسم الخدمة في التتبع (`auth-service`…`gateway`). لا يُوضع `trace_id` كوسم حتى لا تتضخم الفهارس، بل يبقى داخل السطر.
 - Grafana: Tempo مربوط بـLoki (`tracesToLogsV2`) للانتقال من Trace إلى سجلات الخدمة، وLoki فيه حقل مشتق `TraceID` يفتح Trace المقابل في Tempo.
-- Collector وLoki وPromtail غير منشورة للعامة؛ Promtail يقرأ مقبس دوكر محليًا فقط.
+- Collector وLoki وAlloy غير منشورة للعامة؛ Alloy يقرأ مقبس دوكر محليًا فقط (read-only).
 
 **التحقق الحي (المرحلة 4):** سجل HTTP حمل `trace_id` مطابقًا للطلب، وسجلا المستهلك حملًا نفس تتبع الشراء، وسجل الإعادة حمل تتبع المحاولة الجديدة، وسجل إعادة DLQ حمل تتبع `dlq-replay`، والسجل خارج التتبع بلا معرفات، وسجل خطأ 500 حمل Trace ID دون أي أسرار. استعلام Loki عن تتبع شراء أعاد 4 أسطر من خدمة المنتجات.
 

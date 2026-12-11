@@ -1,0 +1,95 @@
+logging {
+  level = "warn"
+}
+
+discovery.docker "containers" {
+  host = "unix:///var/run/docker.sock"
+}
+
+discovery.relabel "storefront" {
+  targets = []
+
+  // حاويات المتجر فقط
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/?ecommerce-.+"
+    action        = "keep"
+  }
+
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/?ecommerce-(.+)"
+    target_label  = "container"
+    action        = "replace"
+  }
+
+  // أسماء الخدمات كما تظهر في OpenTelemetry (لربط Trace → Logs)
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/?ecommerce-auth"
+    target_label  = "service_name"
+    replacement   = "auth-service"
+    action        = "replace"
+  }
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/?ecommerce-product"
+    target_label  = "service_name"
+    replacement   = "product-service"
+    action        = "replace"
+  }
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/?ecommerce-order"
+    target_label  = "service_name"
+    replacement   = "order-service"
+    action        = "replace"
+  }
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/?ecommerce-payment"
+    target_label  = "service_name"
+    replacement   = "payment-service"
+    action        = "replace"
+  }
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/?ecommerce-gateway"
+    target_label  = "service_name"
+    replacement   = "gateway"
+    action        = "replace"
+  }
+
+  rule {
+    target_label = "job"
+    replacement  = "storefront"
+    action       = "replace"
+  }
+}
+
+loki.source.docker "storefront" {
+  host         = "unix:///var/run/docker.sock"
+  targets      = discovery.docker.containers.targets
+  relabel_rules = discovery.relabel.storefront.rules
+  forward_to   = [loki.process.storefront.receiver]
+}
+
+loki.process "storefront" {
+  stage.json {
+    expressions = {
+      level = "level",
+    }
+  }
+  stage.labels {
+    values = {
+      level = "",
+    }
+  }
+  forward_to = [loki.write.default.receiver]
+}
+
+loki.write "default" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}
