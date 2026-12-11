@@ -26,7 +26,7 @@ export async function fetchProduct(productId: string) {
 export async function createOrder(
   userId: string,
   items: ItemInput[],
-  options: { clearCart?: boolean } = {},
+  options: { paymentRef?: string } = {},
 ) {
   const aggregated = new Map<string, number>();
   for (const item of items) {
@@ -50,7 +50,14 @@ export async function createOrder(
   // الطلب والحدث في معاملة واحدة: لا طلب بلا حدث في الـ outbox ولا العكس
   const order = await prisma.$transaction(async (tx) => {
     const order = await tx.order.create({
-      data: { userId, totalCents, items: { create: lines } },
+      data: {
+        userId,
+        totalCents,
+        ...(options.paymentRef
+          ? { status: "PAID" as const, paymentRef: options.paymentRef }
+          : {}),
+        items: { create: lines },
+      },
       include: { items: true },
     });
 
@@ -72,14 +79,11 @@ export async function createOrder(
       data: { id: eventId, type: "order.created", payload: payload as unknown as Prisma.InputJsonValue },
     });
 
-    if (options.clearCart) {
-      await tx.cartItem.deleteMany({ where: { userId } });
-    }
-
     return order;
   });
 
   ordersCreatedTotal.inc();
+  if (options.paymentRef) ordersPaidTotal.inc();
   return order;
 }
 

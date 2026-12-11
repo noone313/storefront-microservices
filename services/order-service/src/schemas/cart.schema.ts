@@ -16,3 +16,5 @@ export const simulatedCardSchema = z.object({
   expiry: z.string().max(10).optional(),
   cvv: z.string().max(4).optional(),
 });
+
+export const idempotencyKeySchema = z.string().uuid();

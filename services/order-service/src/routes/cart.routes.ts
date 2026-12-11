@@ -1,16 +1,27 @@
 import { Router } from "express";
+import type { Request } from "express";
 import {
   addCartItemSchema,
+  idempotencyKeySchema,
   simulatedCardSchema,
   updateCartItemSchema,
 } from "../schemas/cart.schema";
 import * as cartService from "../services/cart.service";
 import { authenticate } from "../middlewares/authenticate";
+import { AppError } from "../errors";
 
 export const cartRouter = Router();
 
 function paramProductId(raw: string | string[]): string {
   return Array.isArray(raw) ? raw[0] : raw;
+}
+
+function idempotencyKey(req: Request): string | undefined {
+  const raw = req.headers["idempotency-key"];
+  if (raw === undefined) return undefined;
+  const parsed = idempotencyKeySchema.safeParse(Array.isArray(raw) ? raw[0] : raw);
+  if (!parsed.success) throw new AppError(400, "Invalid Idempotency-Key header");
+  return parsed.data;
 }
 
 cartRouter.get("/", authenticate, async (req, res, next) => {
@@ -66,7 +77,16 @@ cartRouter.delete("/", authenticate, async (req, res, next) => {
 cartRouter.post("/checkout", authenticate, async (req, res, next) => {
   try {
     const card = simulatedCardSchema.parse(req.body ?? {});
-    res.status(201).json(await cartService.checkout(req.user!, card, req.headers.authorization!));
+    res
+      .status(201)
+      .json(
+        await cartService.checkout(
+          req.user!,
+          card,
+          req.headers.authorization!,
+          idempotencyKey(req),
+        ),
+      );
   } catch (err) {
     next(err);
   }

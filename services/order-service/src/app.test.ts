@@ -46,6 +46,7 @@ describe("order-service", () => {
   });
 
   beforeEach(async () => {
+    await prisma.checkoutRequest.deleteMany();
     await prisma.outboxEvent.deleteMany();
     await prisma.orderItem.deleteMany();
     await prisma.order.deleteMany();
@@ -216,7 +217,7 @@ describe("order-service", () => {
       .post("/cart/checkout")
       .set("Authorization", `Bearer ${token}`)
       .send({});
-    assert.equal(res.status, 400);
+    assert.equal(res.status, 409);
     assert.equal(res.body.error.message, "Cart is empty");
   });
 
@@ -254,6 +255,58 @@ describe("order-service", () => {
 
     const cart = await request(app).get("/cart").set(auth);
     assert.equal(cart.body.items.length, 1);
+  });
+
+  it("concurrent checkouts on the same cart create exactly one order", async () => {
+    const token = await signToken("USER");
+    const auth = { Authorization: `Bearer ${token}` };
+
+    await request(app).post("/cart/items").set(auth).send({ productId: PRODUCT_ID });
+
+    const [first, second] = await Promise.all([
+      request(app).post("/cart/checkout").set(auth).send({}),
+      request(app).post("/cart/checkout").set(auth).send({}),
+    ]);
+
+    assert.deepEqual(
+      [first.status, second.status].sort(),
+      [201, 409],
+    );
+    assert.equal(await prisma.order.count(), 1);
+  });
+
+  it("replays the same response for a repeated Idempotency-Key", async () => {
+    const token = await signToken("USER");
+    const auth = { Authorization: `Bearer ${token}` };
+    const key = "9b2f6b1e-6d3f-4c39-9e54-3a3a6f3f9a01";
+
+    await request(app).post("/cart/items").set(auth).send({ productId: PRODUCT_ID });
+
+    const first = await request(app).post("/cart/checkout").set(auth).set("Idempotency-Key", key).send({});
+    assert.equal(first.status, 201);
+
+    const second = await request(app).post("/cart/checkout").set(auth).set("Idempotency-Key", key).send({});
+    assert.equal(second.status, 201);
+    assert.equal(second.body.order.id, first.body.order.id);
+    assert.equal(await prisma.order.count(), 1);
+
+    const otherKey = await request(app)
+      .post("/cart/checkout")
+      .set(auth)
+      .set("Idempotency-Key", "5f1d2c3b-4a59-4e8d-9b7a-2c6f8e0d1a3b")
+      .send({});
+    assert.equal(otherKey.status, 409);
+  });
+
+  it("rejects a malformed Idempotency-Key header", async () => {
+    const token = await signToken("USER");
+    const res = await request(app)
+      .post("/cart/checkout")
+      .set("Authorization", `Bearer ${token}`)
+      .set("Idempotency-Key", "not-a-uuid")
+      .send({});
+    assert.equal(res.status, 400);
+    assert.equal(res.body.error.message, "Invalid Idempotency-Key header");
   });
 
   it("pay endpoint declines cards ending in 0000 and can pay later without a card", async () => {

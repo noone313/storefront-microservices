@@ -63,3 +63,16 @@ model OutboxEvent {
   @@index([publishedAt])
   @@map("outbox_events")
 }
+
+model CheckoutRequest {
+  id        String   @id @default(uuid())
+  userId    String   @map("user_id")
+  key       String
+  status    String   @default("IN_PROGRESS")
+  response  Json?
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@unique([userId, key])
+  @@map("checkout_requests")
+}
