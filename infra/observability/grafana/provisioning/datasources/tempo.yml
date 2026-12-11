@@ -10,3 +10,11 @@ datasources:
     jsonData:
       nodeGraph:
         enabled: true
+      tracesToLogsV2:
+        datasourceUid: loki
+        tags: ["service.name"]
+        filterByTraceID: true
+        filterBySpanID: false
+        spanStartTimeShift: "-2m"
+        spanEndTimeShift: "2m"
+        customQuery: false

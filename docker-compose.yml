@@ -277,6 +277,8 @@ services:
         condition: service_started
       tempo:
         condition: service_started
+      loki:
+        condition: service_started
 
   # تخزين التتبعات: داخلي فقط، بلا منفذ منشور
   tempo:
@@ -300,9 +302,30 @@ services:
       tempo:
         condition: service_started
 
+  # تجميع السجلات: Loki داخلي، وPromtail يقرأ سجلات حاويات المتجر
+  loki:
+    image: grafana/loki:3.2.1
+    container_name: ecommerce-loki
+    volumes:
+      - ./infra/observability/loki/loki.yml:/etc/loki/config.yml:ro
+      - loki_data:/loki
+    command: ["-config.file=/etc/loki/config.yml"]
+
+  promtail:
+    image: grafana/promtail:3.2.1
+    container_name: ecommerce-promtail
+    volumes:
+      - ./infra/observability/promtail/promtail.yml:/etc/promtail/config.yml:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    command: ["-config.file=/etc/promtail/config.yml"]
+    depends_on:
+      loki:
+        condition: service_started
+
 volumes:
   postgres_data:
   redis_data:
   prometheus_data:
   grafana_data:
   tempo_data:
+  loki_data:

@@ -283,6 +283,10 @@ async function consume(
 
           try {
             await target.handler(payload);
+            logger.info(
+              { queue: target.queue, orderId: (payload as { orderId?: unknown }).orderId },
+              "order event processed",
+            );
           } catch (err) {
             // لا ACK قبل نجاح المعاملة؛ الفشل إما إعادة متأخرة محدودة أو عزل نهائي
             const attempts = retryCount(msg);

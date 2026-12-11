@@ -4,6 +4,7 @@ import helmet from "helmet";
 import cors from "cors";
 import pino from "pino";
 import pinoHttp from "pino-http";
+import { trace } from "@opentelemetry/api";
 import { prisma } from "./db";
 import { authRouter } from "./routes/auth.routes";
 import { errorHandler, notFound } from "./middlewares/error-handler";
@@ -11,7 +12,15 @@ import { config } from "./config";
 import { publicJwk } from "./keys";
 import { httpMetrics, metricsEndpoint } from "./metrics";
 // ---- Logger مخصص للتطبيق (على contrary لـ req.log الذي يضيفه pino-http لكل طلب) ----
-export const logger = pino({ level: config.LOG_LEVEL });
+// معرّفات التتبع النشط لكل سجل، دون أي معرفات وهمية عند غيابه
+function traceMixin() {
+  const span = trace.getActiveSpan();
+  if (!span) return {};
+  const { traceId, spanId } = span.spanContext();
+  return { trace_id: traceId, span_id: spanId };
+}
+
+export const logger = pino({ level: config.LOG_LEVEL, mixin: traceMixin });
 
 // ---- مساعدة لتوليد/التحقق من معرّف الطلب (Request ID) ----
 function generateRequestId(req: Request): string {

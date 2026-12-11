@@ -2,6 +2,7 @@
 // إعادة رسائل طابور ميت إلى طابورها الأصلي بعد إصلاح سبب الفشل.
 // الاستخدام: node --env-file=.env scripts/replay-dlq.mjs <queue.dlq> [--to <queue>] [--limit N] [--apply]
 import amqp from "amqplib";
+import pino from "pino";
 import { NodeSDK } from "@opentelemetry/sdk-node";
 import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-http";
 import { context, propagation, SpanKind, trace } from "@opentelemetry/api";
@@ -38,6 +39,16 @@ const sdk = new NodeSDK({
 });
 sdk.start();
 const tracer = trace.getTracer("dlq-replay");
+const logger = pino({
+  level: process.env.LOG_LEVEL ?? "info",
+  base: null,
+  mixin() {
+    const span = trace.getActiveSpan();
+    if (!span) return {};
+    const { traceId, spanId } = span.spanContext();
+    return { trace_id: traceId, span_id: spanId };
+  },
+});
 
 function stripReplayHeaders(headers) {
   const copy = { ...(headers ?? {}) };
@@ -92,10 +103,13 @@ try {
       const carrier = { ...headers };
       propagation.inject(spanContext, carrier);
 
-      channel.sendToQueue(target, msg.content, {
-        persistent: true,
-        contentType: msg.properties.contentType,
-        headers: carrier,
+      context.with(spanContext, () => {
+        channel.sendToQueue(target, msg.content, {
+          persistent: true,
+          contentType: msg.properties.contentType,
+          headers: carrier,
+        });
+        logger.info({ dlqSource: source, target }, "dlq message replayed");
       });
       span.end();
       channel.ack(msg);
