@@ -7,6 +7,7 @@ import { app } from "./app";
 import { config } from "./config";
 import { prisma } from "./db";
 import {
+  confirmSettledReservations,
   releaseForOrder,
   reserveForOrder,
 } from "./services/product.service";
@@ -372,6 +373,54 @@ describe("product-service", () => {
     const row = await prisma.product.findUniqueOrThrow({ where: { id: product.id } });
     assert.equal(row.stock, 5);
     assert.equal(await prisma.stockReservation.count({ where: { orderId } }), 0);
+  });
+
+  it("does not lose the paid event when creation races it", async () => {
+    const product = await prisma.product.create({
+      data: { name: "RacePaid", priceCents: 1000, stock: 5 },
+    });
+    const orderId = randomUUID();
+    const items = [{ productId: product.id, quantity: 1 }];
+
+    await Promise.all([
+      handleOrderPaid({ eventId: randomUUID(), orderId, items }),
+      handleOrderPaid({ eventId: randomUUID(), orderId, items }),
+    ]);
+
+    const row = await prisma.product.findUniqueOrThrow({ where: { id: product.id } });
+    assert.equal(row.stock, 4);
+    const reservations = await prisma.stockReservation.findMany({ where: { orderId } });
+    assert.equal(reservations.length, 1);
+    assert.equal(reservations[0].status, "CONFIRMED");
+    assert.equal(
+      await prisma.processedEvent.count({ where: { orderId, type: "order.paid" } }),
+      2,
+    );
+  });
+
+  it("settles stale reservations only when a paid event is recorded", async () => {
+    const product = await prisma.product.create({
+      data: { name: "Stale", priceCents: 1000, stock: 5 },
+    });
+    const paidOrder = randomUUID();
+    const unpaidOrder = randomUUID();
+    await reserveForOrder(paidOrder, [{ productId: product.id, quantity: 1 }]);
+    await reserveForOrder(unpaidOrder, [{ productId: product.id, quantity: 1 }]);
+    await prisma.processedEvent.create({
+      data: { eventId: randomUUID(), orderId: paidOrder, type: "order.paid" },
+    });
+
+    assert.equal(await confirmSettledReservations(), 1);
+
+    const paidRow = await prisma.stockReservation.findFirstOrThrow({
+      where: { orderId: paidOrder },
+    });
+    assert.equal(paidRow.status, "CONFIRMED");
+    const unpaidRow = await prisma.stockReservation.findFirstOrThrow({
+      where: { orderId: unpaidOrder },
+    });
+    assert.equal(unpaidRow.status, "RESERVED");
+    assert.equal(await confirmSettledReservations(), 0);
   });
 
   it("consumers are idempotent per eventId", async () => {

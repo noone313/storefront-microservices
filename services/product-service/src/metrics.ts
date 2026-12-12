@@ -133,3 +133,9 @@ export const queueDepth = new Gauge({
   labelNames: ["queue"],
   registers: [metricsRegistry],
 });
+
+export const reservationsAutoConfirmedTotal = new Counter({
+  name: "reservations_auto_confirmed_total",
+  help: "Reservations confirmed by the periodic settlement sweep",
+  registers: [metricsRegistry],
+});

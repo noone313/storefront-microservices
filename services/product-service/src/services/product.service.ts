@@ -7,6 +7,7 @@ import {
   invalidateProductsCache,
   productsListVersion,
 } from "../cache";
+import { reservationsAutoConfirmedTotal } from "../metrics";
 
 const LIST_CACHE_TTL_SECONDS = 15;
 
@@ -122,6 +123,34 @@ export async function releaseForOrder(orderId: string, db: Db = prisma) {
   }
 }
 
+// تسوية دورية: حجز ما زال RESERVED لكن حدث الدفع مسجّل → يؤكَّد.
+// يعالج سباق القراءة حين يُسجَّل الدفع بين فحص الإنشاء وتثبيت صف الحجز.
+export async function confirmSettledReservations(): Promise<number> {
+  const orders = await prisma.stockReservation.findMany({
+    where: { status: "RESERVED" },
+    select: { orderId: true },
+    distinct: ["orderId"],
+    take: 500,
+  });
+
+  let confirmed = 0;
+  for (const { orderId } of orders) {
+    const paid = await prisma.processedEvent.findFirst({
+      where: { orderId, type: "order.paid" },
+      select: { eventId: true },
+    });
+    if (!paid) continue;
+    const result = await prisma.stockReservation.updateMany({
+      where: { orderId, status: "RESERVED" },
+      data: { status: "CONFIRMED" },
+    });
+    confirmed += result.count;
+  }
+
+  if (confirmed > 0) reservationsAutoConfirmedTotal.inc(confirmed);
+  return confirmed;
+}
+
 // تأكيد صلاحية الحجز قبل إتمام دفعة معلّقة: كل بند له حجز قائم بالكمية المطلوبة
 export async function reservationsValid(
   orderId: string,
@@ -167,9 +196,25 @@ export async function confirmOrReserveForOrder(
       skipped.push(item.productId);
       continue;
     }
-    await db.stockReservation.create({
-      data: { orderId, productId: item.productId, quantity: item.quantity, status: "CONFIRMED" },
-    });
+    try {
+      await db.stockReservation.create({
+        data: { orderId, productId: item.productId, quantity: item.quantity, status: "CONFIRMED" },
+      });
+    } catch (err) {
+      // سباق مع حدث آخر لنفس البند: صف الحجز أُنشئ للتو
+      if ((err as { code?: string }).code !== "P2002") throw err;
+      const confirmed = await db.stockReservation.updateMany({
+        where: { orderId, productId: item.productId, status: "RESERVED" },
+        data: { status: "CONFIRMED" },
+      });
+      if (confirmed.count === 0) {
+        // الصف موجود ومؤكد مسبقًا: خصمنا لم يُطبَّق فعليًا، نتراجع عنه
+        await db.product.updateMany({
+          where: { id: item.productId },
+          data: { stock: { increment: item.quantity } },
+        });
+      }
+    }
   }
   return skipped;
 }
