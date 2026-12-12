@@ -10,7 +10,7 @@ export function Performance() {
   const maxSpan = Math.max(...perf.spans.map((span) => span.count));
 
   return (
-    <section className="section" id="performance">
+    <section className="section dark perf-section" id="performance">
       <div className="container">
         <SectionHeader eyebrow={ui.nav.performance} title={ui.perfTitle} lead={ui.perfLead} />
 

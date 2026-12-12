@@ -1,6 +1,8 @@
 import { Nav } from "./components/Nav";
 import { Hero } from "./components/Hero";
+import { Intro } from "./components/Intro";
 import { Architecture } from "./components/Architecture";
+import { Microservices } from "./components/Microservices";
 import { Technologies } from "./components/Technologies";
 import { Challenges } from "./components/Challenges";
 import { Observability } from "./components/Observability";
@@ -11,11 +13,12 @@ import { Footer } from "./components/Footer";
 export default function App() {
   return (
     <>
-      <div className="bg-decor" aria-hidden="true" />
       <Nav />
       <main>
         <Hero />
+        <Intro />
         <Architecture />
+        <Microservices />
         <Technologies />
         <Challenges />
         <Observability />
