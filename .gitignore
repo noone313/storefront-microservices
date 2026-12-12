@@ -8,3 +8,5 @@ services/*/src/generated
 .env.*
 !.env.example
 !.env.test.example
+# TypeScript incremental build info
+*.tsbuildinfo
